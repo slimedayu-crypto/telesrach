@@ -65,7 +65,7 @@ jobs:
         run: |
           call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
           cd /d C:\TBuild\tdesktop
-          cmake --build out --config Release --target Telegram -- /m:1 /p:CL_MPCount=2
+          cmake --build out --config Release --target Telegram -- /m:1 /p:CL_MPCount=3
 
       - name: Collect artifacts
         shell: pwsh
