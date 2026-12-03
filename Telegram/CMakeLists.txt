@@ -2007,6 +2007,8 @@ PRIVATE
     platform/platform_webauthn.h
     platform/platform_widget_helper.h
     platform/platform_window_title.h
+    plugins/plugins_manager.cpp
+    plugins/plugins_manager.h
     profile/profile_block_widget.cpp
     profile/profile_block_widget.h
     profile/profile_cover_drop_area.cpp
@@ -2088,6 +2090,8 @@ PRIVATE
     settings/sections/settings_local_storage.h
     settings/sections/settings_main.cpp
     settings/sections/settings_main.h
+    settings/sections/settings_plugins.cpp
+    settings/sections/settings_plugins.h
     settings/settings_recent_searches.cpp
     settings/settings_recent_searches.h
     settings/settings_search.cpp
@@ -3052,6 +3056,35 @@ PRIVATE
     TDESKTOP_API_HASH=${TDESKTOP_API_HASH}
     G_LOG_DOMAIN="Telegram"
 )
+
+find_package(Python3 3.8 COMPONENTS Development QUIET)
+if (Python3_Development_FOUND)
+    target_link_libraries(Telegram PRIVATE
+        "$<$<NOT:$<CONFIG:Debug>>:Python3::Python>")
+    target_compile_definitions(Telegram PRIVATE
+        "$<$<NOT:$<CONFIG:Debug>>:TDESKTOP_PYTHON_PLUGINS>")
+    if (Python3_LIBRARY_DEBUG)
+        target_link_libraries(Telegram PRIVATE
+            "$<$<CONFIG:Debug>:Python3::Python>")
+        target_compile_definitions(Telegram PRIVATE
+            "$<$<CONFIG:Debug>:TDESKTOP_PYTHON_PLUGINS>")
+    endif()
+    set(python_runtime_dlls "")
+    if (Python3_RUNTIME_LIBRARY)
+        list(APPEND python_runtime_dlls "${Python3_RUNTIME_LIBRARY}")
+    endif()
+    if (Python3_RUNTIME_LIBRARY_DEBUG)
+        list(APPEND python_runtime_dlls "${Python3_RUNTIME_LIBRARY_DEBUG}")
+    endif()
+    if (WIN32 AND python_runtime_dlls)
+        add_custom_command(TARGET Telegram POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                ${python_runtime_dlls}
+                $<TARGET_FILE_DIR:Telegram>
+            COMMAND_EXPAND_LISTS
+        )
+    endif()
+endif()
 
 get_property(is_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
 if (APPLE

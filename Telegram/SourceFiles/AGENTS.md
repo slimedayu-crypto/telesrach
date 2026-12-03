@@ -38,6 +38,10 @@ This atlas divides Telegram Desktop's sources into named areas, ordered from fou
 - Paths: `SourceFiles/core/update_*`, `SourceFiles/_other/updater*`, `SourceFiles/_other/packer*`, `SourceFiles/platform/linux/update_install_linux*`, `SourceFiles/platform/mac/update_install_mac*`, `SourceFiles/platform/win/update_install_win*`
 - Checking, downloading, verifying, unpacking and installing new versions per channel, the standalone Updater, the Linux and Windows protected installs, the macOS kept-package install and the release Packer. It must not own changelogs or settings UI.
 
+### plugins — Python extension host
+- Paths: `SourceFiles/plugins/`
+- The optional embedded-CPython runtime: plugin discovery and enable state, the `tdesktop` API module, load and unload callbacks, and dispatching new messages to enabled plugins. It must not own the settings UI, which lives in `settings/sections/`.
+
 ### accounts — accounts and sessions
 - Paths: `SourceFiles/main/`
 - The multi-account `Main::Domain`, each `Main::Account` with its MTP instance and local storage, the logged-in `Main::Session` that owns data, API and storage, per-session settings and the server `AppConfig`. It must not own feature logic beyond holding components.

@@ -1,0 +1,86 @@
+# Python plugins
+
+Telegram Desktop can load Python plugins from the `plugins` folder in its
+working directory (next to `tdata`). This is an optional feature: it is only
+compiled in when CMake finds the Python 3 development files.
+
+## Building with plugin support
+
+Install Python 3.8 or newer with development headers and run CMake as usual.
+The build automatically links Python when `find_package(Python3 COMPONENTS
+Development)` succeeds and defines `TDESKTOP_PYTHON_PLUGINS`.
+
+On Windows:
+
+- Build against the same architecture as Telegram Desktop (64-bit).
+- Copy `python3XX.dll` next to `Telegram.exe` (the CMake build tries to do
+  this automatically).
+- If Python cannot find its standard library, set the `TDESKTOP_PYTHON_HOME`
+  environment variable to the Python installation directory before starting
+  Telegram Desktop.
+- Release-like configurations use the normal Python library. A Debug build
+  needs a Python installation that includes `python3XX_d.lib`; otherwise it
+  is built without plugin support.
+
+If Python is not found, the application still builds and Settings > Plugins
+explains that the feature is unavailable.
+
+## Installing a plugin
+
+1. Open Settings > Plugins and press **Open plugins folder**.
+2. Copy a `.py` file into that folder.
+3. Reopen Settings > Plugins to see the new file, then enable it with its
+   switch. Use **Reload plugins** to apply edits to already enabled plugins.
+
+The folder contains:
+
+- `plugins.json` - enabled state for every plugin;
+- `plugins.log` - plugin messages and errors.
+
+New plugins are disabled by default. Plugin code runs inside the Telegram
+Desktop process with the same permissions as the application, so only install
+code you trust.
+
+The example in `docs/plugins/hello.py` replies `pong` to messages containing
+`!ping`.
+
+## Plugin API
+
+A plugin is a normal Python module. The following callbacks are optional:
+
+```python
+PLUGIN_NAME = "My plugin"   # shown in Settings
+
+def on_load():
+    ...
+
+def on_message(message):
+    # message is a dict:
+    # peer_id, msg_id, from_id, date, out, text, chat
+    ...
+
+def on_unload():
+    ...
+```
+
+The preinstalled `tdesktop` module provides:
+
+```python
+tdesktop.log(text)                    # append to plugins.log
+tdesktop.notify(text)                 # show an in-app toast
+tdesktop.send_message(peer_id, text)  # send a message, returns bool
+tdesktop.me()                         # current user info or None
+tdesktop.plugin_dir                   # plugins folder path
+tdesktop.data_dir                     # Telegram working directory
+tdesktop.__version__                  # plugin API version
+```
+
+`on_message` is called for new messages after they are added to the local
+history. It is dispatched on the main thread, outside the message-adding call,
+so plugins may safely call `send_message` and `notify`.
+
+Keep callbacks fast: they run on the UI thread. Do not block, and do not use
+Python threads to call the `tdesktop` API.
+
+Errors from a plugin are written to `plugins.log` and shown in Settings when
+the section is reopened.

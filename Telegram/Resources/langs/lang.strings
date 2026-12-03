@@ -892,6 +892,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_settings_channel_removed" = "Personal channel removed.";
 "lng_settings_peer_to_peer_about" = "Disabling peer-to-peer will relay all calls through Telegram servers to avoid revealing your IP address, but may decrease audio and video quality.";
 "lng_settings_advanced" = "Advanced";
+"lng_settings_plugins" = "Plugins";
+"lng_settings_plugins_description" = "Plugins are Python files in the plugins folder in your Telegram Desktop working directory. They run with full access to the app, so only install plugins you trust.";
+"lng_settings_plugins_open_folder" = "Open plugins folder";
+"lng_settings_plugins_reload" = "Reload plugins";
+"lng_settings_plugins_reloaded" = "Plugins reloaded.";
+"lng_settings_plugins_installed" = "Installed plugins";
+"lng_settings_plugins_empty" = "No .py files found. Put plugin files in the folder, then reopen this section.";
+"lng_settings_plugins_unavailable" = "This build was compiled without Python support. Install Python 3 development files and rebuild to enable plugins.";
 "lng_settings_stickers_emoji" = "Stickers and emoji";
 "lng_settings_messages" = "Messages";
 "lng_settings_themes" = "Themes";

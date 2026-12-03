@@ -88,6 +88,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/storage_folder_archive.h"
 #include "storage/localstorage.h"
 #include "payments/payments_checkout_process.h"
+#include "plugins/plugins_manager.h"
 #include "tgw/tgw_runtime.h"
 #include "export/export_manager.h"
 #include "wallet/wallet_panel.h"
@@ -264,6 +265,7 @@ void Application::closeAdditionalWindows() {
 }
 
 Application::~Application() {
+	Plugins::Stop();
 	if (_savedWindows) {
 		_savedWindows->writeNow();
 	}
@@ -573,6 +575,7 @@ void Application::startSettingsAndBackground() {
 	checkSystemDarkMode();
 	Ui::SetScreenReaderModeDisabled(
 		settings().readPref<bool>(kScreenReaderModeDisabledKey));
+	Plugins::Start();
 }
 
 void Application::checkSystemDarkMode() {
