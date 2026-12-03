@@ -56,6 +56,20 @@ include(cmake/target_prepare_qrc.cmake)
 
 include(cmake/options.cmake)
 
+# The Python plugins feature loads python310.dll from the application
+# directory, but /DEPENDENTLOADFLAG:0x800 (set by the cmake submodule)
+# restricts the search of dependent DLLs to System32 only.
+if (WIN32 AND TARGET common_options)
+    get_target_property(_tdesktop_common_link_options common_options
+        INTERFACE_LINK_OPTIONS)
+    if (_tdesktop_common_link_options)
+        list(REMOVE_ITEM _tdesktop_common_link_options
+            "/DEPENDENTLOADFLAG:0x800")
+        set_target_properties(common_options PROPERTIES
+            INTERFACE_LINK_OPTIONS "${_tdesktop_common_link_options}")
+    endif()
+endif()
+
 include(cmake/external/qt/package.cmake)
 
 set(desktop_app_skip_libs
