@@ -31,7 +31,9 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force C:\TBuild | Out-Null
           robocopy "$env:GITHUB_WORKSPACE" C:\TBuild\tdesktop /E /NFL /NDL /NJH /NJS /NP
-          if ($LASTEXITCODE -ge 8) { exit 1 }
+          $rc = $LASTEXITCODE
+          if ($rc -ge 8) { exit $rc }
+          exit 0
 
       - name: Setup Python
         uses: actions/setup-python@v5
