@@ -63,7 +63,11 @@ jobs:
           if "%TDESKTOP_API_ID%"=="" exit /b 1
           if "%TDESKTOP_API_HASH%"=="" exit /b 1
           cd /d C:\TBuild\tdesktop
-          call Telegram\configure.bat x64 -DTDESKTOP_API_ID=%TDESKTOP_API_ID% -DTDESKTOP_API_HASH=%TDESKTOP_API_HASH% -DPython3_EXECUTABLE=%pythonLocation%\python.exe
+          call Telegram\configure.bat x64 -DTDESKTOP_API_ID=%TDESKTOP_API_ID% -DTDESKTOP_API_HASH=%TDESKTOP_API_HASH% -DPython3_EXECUTABLE=%pythonLocation%\python.exe -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=
+
+      - name: Disk space (after configure)
+        shell: pwsh
+        run: Get-PSDrive C, D | Select-Object Name, @{n = 'FreeGB'; e = { [math]::Round($_.Free / 1GB, 1) } }
 
       - name: Build
         shell: cmd
