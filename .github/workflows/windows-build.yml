@@ -65,6 +65,21 @@ jobs:
           cd /d C:\TBuild\tdesktop
           call Telegram\configure.bat x64 -DTDESKTOP_API_ID=%TDESKTOP_API_ID% -DTDESKTOP_API_HASH=%TDESKTOP_API_HASH% -DPython3_EXECUTABLE=%pythonLocation%\python.exe -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=
 
+      - name: Disable debug information in VS projects
+        shell: pwsh
+        run: |
+          $patched = 0
+          Get-ChildItem C:\TBuild\tdesktop\out -Recurse -Filter *.vcxproj | ForEach-Object {
+            $c = Get-Content $_.FullName -Raw
+            $n = [regex]::Replace($c, '<DebugInformationFormat>\s*</DebugInformationFormat>', '<DebugInformationFormat>None</DebugInformationFormat>')
+            if ($n -ne $c) {
+              Set-Content -LiteralPath $_.FullName -Value $n -NoNewline
+              $patched++
+            }
+          }
+          "patched files: $patched"
+          if ($patched -eq 0) { throw "no empty DebugInformationFormat found" }
+
       - name: Disk space (after configure)
         shell: pwsh
         run: Get-PSDrive C, D | Select-Object Name, @{n = 'FreeGB'; e = { [math]::Round($_.Free / 1GB, 1) } }
