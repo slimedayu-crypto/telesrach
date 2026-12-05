@@ -39,7 +39,7 @@ jobs:
           python-version: '3.11'
 
       - name: Restore build directory cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: C:\TBuild\tdesktop\out
           key: out-${{ github.run_id }}
@@ -47,7 +47,7 @@ jobs:
             out-
 
       - name: Restore libraries cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: C:\TBuild\Libraries
           key: tbuild-libs-${{ hashFiles('Telegram/build/prepare/prepare.py') }}-v1
