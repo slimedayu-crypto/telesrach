@@ -38,6 +38,14 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Restore build directory cache
+        uses: actions/cache@v4
+        with:
+          path: C:\TBuild\tdesktop\out
+          key: out-${{ github.run_id }}
+          restore-keys: |
+            out-
+
       - name: Restore libraries cache
         uses: actions/cache@v4
         with:
@@ -90,7 +98,12 @@ jobs:
           call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
           powershell -NoProfile -Command "Get-PSDrive C | Select-Object Name, @{n='FreeGB';e={[math]::Round($_.Free/1GB,1)}}; Get-CimInstance Win32_OperatingSystem | Select-Object @{n='FreeRAM_GB';e={[math]::Round($_.FreePhysicalMemory/1MB,1)}}"
           cd /d C:\TBuild\tdesktop
-          cmake --build out --config Release --target Telegram -- /m:1 /p:CL_MPCount=2 > C:\TBuild\build.log 2>&1
+          del /q C:\TBuild\build.log 2>nul
+          cmake --build out --config Release --target Telegram -- /m:1 /p:CL_MPCount=2 >> C:\TBuild\build.log 2>&1
+          if errorlevel 1 (
+            echo === RETRY WITH SINGLE COMPILER PROCESS === >> C:\TBuild\build.log
+            cmake --build out --config Release --target Telegram -- /m:1 /p:CL_MPCount=1 >> C:\TBuild\build.log 2>&1
+          )
           set RC=%ERRORLEVEL%
           powershell -NoProfile -Command "Get-Content C:\TBuild\build.log -Tail 150"
           echo BUILD_EXIT=%RC%
