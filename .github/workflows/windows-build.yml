@@ -36,7 +36,7 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.10'
 
       - name: Restore build directory cache
         uses: actions/cache@v4
@@ -120,10 +120,38 @@ jobs:
       - name: Collect artifacts
         shell: pwsh
         run: |
+          $rel = "$env:TBUILD\tdesktop\out\Release"
           New-Item -ItemType Directory -Force artifact | Out-Null
-          Copy-Item "$env:TBUILD\tdesktop\out\Release\Telegram.exe" artifact\
-          if (Test-Path "$env:TBUILD\tdesktop\out\Release\Updater.exe") { Copy-Item "$env:TBUILD\tdesktop\out\Release\Updater.exe" artifact\ }
-          Get-ChildItem artifact | Select-Object Name, Length
+          Copy-Item "$rel\Telegram.exe" artifact\
+          foreach ($extra in 'Updater.exe', 'd3dcompiler_47.dll') {
+            if (Test-Path "$rel\$extra") { Copy-Item "$rel\$extra" artifact\ }
+          }
+          Copy-Item "$env:pythonLocation\python310.dll" artifact\
+          New-Item -ItemType Directory -Force artifact\plugins | Out-Null
+          $docs = "$env:TBUILD\tdesktop\docs"
+          if (Test-Path "$docs\PLUGINS.md") { Copy-Item "$docs\PLUGINS.md" artifact\ }
+          foreach ($sample in 'hello.py', 'plugins\hello.py') {
+            if (Test-Path "$docs\$sample") { Copy-Item "$docs\$sample" artifact\plugins\; break }
+          }
+          Get-ChildItem artifact -Recurse | Select-Object FullName, Length
+
+      - name: Verify exe dependencies
+        shell: pwsh
+        run: |
+          $dumpbin = (Get-ChildItem "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\MSVC" -Recurse -Filter dumpbin.exe |
+            Where-Object { $_.FullName -match 'Hostx64\\x64' } | Select-Object -First 1).FullName
+          $out = & $dumpbin /dependents "$env:TBUILD\tdesktop\out\Release\Telegram.exe"
+          $missing = @()
+          foreach ($line in $out) {
+            if ($line -match '^\s+(\S+\.dll)\s*$') {
+              $name = $matches[1]
+              $inArtifact = Test-Path "artifact\$name"
+              $inSystem = Test-Path "C:\Windows\System32\$name"
+              if (-not $inArtifact -and -not $inSystem) { $missing += $name }
+            }
+          }
+          "missing: $($missing -join ', ')"
+          if ($missing.Count -gt 0) { throw "missing DLLs: $($missing -join ', ')" }
 
       - name: Upload Telegram.exe
         uses: actions/upload-artifact@v4
