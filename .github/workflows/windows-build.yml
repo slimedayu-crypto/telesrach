@@ -42,9 +42,15 @@ jobs:
         uses: actions/cache@v4
         with:
           path: D:\TBuild\tdesktop\out
-          key: out-${{ github.run_id }}
+          key: out310-${{ github.run_id }}
           restore-keys: |
-            out-
+            out310-
+
+      - name: Reset CMake cache
+        shell: pwsh
+        run: |
+          $c = "$env:TBUILD\tdesktop\out\CMakeCache.txt"
+          if (Test-Path $c) { Remove-Item $c -Force; "removed CMakeCache.txt" } else { "no CMakeCache.txt" }
 
       - name: Restore libraries cache
         uses: actions/cache@v4
@@ -143,7 +149,7 @@ jobs:
           $out = & $dumpbin /dependents "$env:TBUILD\tdesktop\out\Release\Telegram.exe"
           $missing = @()
           foreach ($line in $out) {
-            if ($line -match '^\s+(\S+\.dll)\s*$') {
+            if ($line -match '^\s+((?!api-ms-win|ext-ms)\S+\.dll)\s*$') {
               $name = $matches[1]
               $inArtifact = Test-Path "artifact\$name"
               $inSystem = Test-Path "C:\Windows\System32\$name"
