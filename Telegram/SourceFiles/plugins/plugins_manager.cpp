@@ -188,6 +188,18 @@ void SetFlagImpl(const QString &key, bool value) {
 	WriteSystem(system);
 }
 
+int IntFlagImpl(const QString &key, int defaultValue) {
+	const auto system = ReadSystem();
+	const auto value = system.value(key);
+	return value.isDouble() ? int(value.toDouble()) : defaultValue;
+}
+
+void SetIntFlagImpl(const QString &key, int value) {
+	auto system = ReadSystem();
+	system.insert(key, value);
+	WriteSystem(system);
+}
+
 QString ReadMeta(const QString &source, const QString &name) {
 	const auto pattern = QRegularExpression(
 		"^__" + name + "__\\s*=\\s*[\"'](.*)[\"']\\s*$",
@@ -759,6 +771,14 @@ bool Flag(const QString &key, bool defaultValue) {
 
 void SetFlag(const QString &key, bool value) {
 	SetFlagImpl(key, value);
+}
+
+int IntFlag(const QString &key, int defaultValue) {
+	return IntFlagImpl(key, defaultValue);
+}
+
+void SetIntFlag(const QString &key, int value) {
+	SetIntFlagImpl(key, value);
 }
 
 bool CompiledIn() {

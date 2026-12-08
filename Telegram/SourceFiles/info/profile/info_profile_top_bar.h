@@ -348,6 +348,7 @@ private:
 	bool _hasGradientBg = false;
 	std::optional<QColor> _solidBg;
 	QImage _cachedGradient;
+	int _cachedCustomPreset = -1;
 	QPainterPath _cachedClipPath;
 	std::unique_ptr<Ui::Text::CustomEmoji> _patternEmoji;
 	QImage _basePatternImage;

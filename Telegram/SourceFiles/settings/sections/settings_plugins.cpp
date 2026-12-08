@@ -114,7 +114,36 @@ void Build(SectionBuilder &builder) {
 	}
 
 	builder.addDivider();
+	builder.addSubsectionTitle(rpl::single(u"Custom Profile"_q));
+	builder.addDividerText(rpl::single(
+		u"Градиентная шапка профиля — облегчённая версия плагина Custom Profile для десктопа."_q));
 
+	auto bannerState = std::make_shared<rpl::variable<int>>(
+		Plugins::IntFlag(u"custom_banner_preset"_q, 0));
+	const auto presets = std::vector<std::pair<int, QString>>{
+		{ 0, u"Выключено"_q },
+		{ 1, u"Океан"_q },
+		{ 2, u"Закат"_q },
+		{ 3, u"Фиолет"_q },
+		{ 4, u"Изумруд"_q },
+		{ 5, u"Роза"_q },
+		{ 6, u"Золото"_q },
+	};
+	for (const auto &[index, name] : presets) {
+		builder.addButton({
+			.title = rpl::single(name),
+			.label = bannerState->value() | rpl::map([=](int value) {
+				return (value == index) ? u"включён"_q : QString();
+			}),
+			.onClick = [=] {
+				*bannerState = index;
+				Plugins::SetIntFlag(u"custom_banner_preset"_q, index);
+				Ui::Toast::Show(u"Шапка профиля обновлена"_q);
+			},
+		});
+	}
+
+	builder.addDivider();
 	AddToggle(builder, tr::lng_settings_plugins_developer(),
 		Plugins::Flag(u"developer"_q, false), [](bool value) {
 			Plugins::SetFlag(u"developer"_q, value);

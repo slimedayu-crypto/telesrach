@@ -56,6 +56,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/profile/info_profile_badge.h"
 #include "info/profile/info_profile_birthday_effect.h"
 #include "info/profile/info_profile_cover.h" // LargeCustomEmojiMargins
+#include "plugins/plugins_manager.h"
 #include "info/profile/info_profile_pills.h"
 #include "info/profile/info_profile_status_label.h"
 #include "info/profile/info_profile_top_bar_action_button.h"
@@ -121,6 +122,26 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtGui/QGuiApplication>
 
 namespace Info::Profile {
+namespace {
+
+struct CustomBanner {
+	QColor center;
+	QColor edge;
+};
+
+[[nodiscard]] std::optional<CustomBanner> CustomBannerColors(int preset) {
+	switch (preset) {
+	case 1: return CustomBanner{ QColor(30, 136, 229), QColor(13, 71, 161) };
+	case 2: return CustomBanner{ QColor(255, 112, 67), QColor(106, 27, 154) };
+	case 3: return CustomBanner{ QColor(124, 77, 255), QColor(49, 27, 146) };
+	case 4: return CustomBanner{ QColor(38, 166, 154), QColor(0, 77, 64) };
+	case 5: return CustomBanner{ QColor(236, 64, 122), QColor(136, 14, 79) };
+	case 6: return CustomBanner{ QColor(255, 179, 0), QColor(191, 54, 12) };
+	}
+	return std::nullopt;
+}
+
+} // namespace
 namespace {
 
 class Userpic final
@@ -3072,8 +3093,16 @@ void TopBar::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	const auto geometry = userpicGeometry();
 	const auto clipBounds = e->region().boundingRect();
+	const auto customPreset = Plugins::IntFlag(
+		QStringLiteral("custom_banner_preset"),
+		0);
+	const auto custom = CustomBannerColors(customPreset);
+	if (_cachedCustomPreset != customPreset) {
+		_cachedCustomPreset = customPreset;
+		_cachedGradient = QImage();
+	}
 
-	if (_hasGradientBg && _cachedGradient.isNull()) {
+	if ((_hasGradientBg || custom) && _cachedGradient.isNull()) {
 		const auto collectible = effectiveCollectible();
 		const auto colorProfile = effectiveColorProfile();
 		const auto shift = _pillsReserve.current() / 2 + (_hasActions
@@ -3094,9 +3123,16 @@ void TopBar::paintEvent(QPaintEvent *e) {
 				colorProfile->bg[0],
 				false,
 				offset);
+		} else if (custom) {
+			_cachedGradient = Ui::CreateTopBgGradient(
+				QSize(width(), maximumHeight()),
+				custom->center,
+				custom->edge,
+				false,
+				offset);
 		}
 	}
-	if (!_hasGradientBg) {
+	if (!_hasGradientBg && !custom) {
 		paintEdges(p, clipBounds);
 	} else {
 		const auto x = (width()
