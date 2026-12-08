@@ -15,19 +15,163 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "settings/settings_common_session.h"
 #include "ui/toast/toast.h"
 #include "ui/ui_utility.h"
-#include "ui/widgets/buttons.h"
+#include "ui/vertical_list.h"
 #include "ui/wrap/vertical_layout.h"
-#include "window/window_session_controller.h"
+
+#include "rpl/variable.h"
 
 #include "styles/style_menu_icons.h"
 #include "styles/style_settings.h"
-
-#include <QtCore/QDir>
 
 namespace Settings {
 namespace {
 
 using namespace Builder;
+
+[[nodiscard]] QString Subtitle(const Plugins::PluginInfo &plugin) {
+	auto result = QString();
+	if (!plugin.version.isEmpty()) {
+		result = u"v"_q + plugin.version;
+	}
+	if (!plugin.author.isEmpty()) {
+		result = result.isEmpty()
+			? plugin.author
+			: (result + u" - "_q + plugin.author);
+	}
+	if (result.isEmpty()) {
+		result = plugin.file;
+	}
+	if (!plugin.error.isEmpty()) {
+		result += u" ("_q + plugin.error + u")"_q;
+	}
+	return result;
+}
+void AddToggle(
+		SectionBuilder &builder,
+		rpl::producer<QString> title,
+		bool value,
+		Fn<void(bool)> changed) {
+	auto state = std::make_shared<rpl::variable<bool>>(value);
+	builder.addButton({
+		.title = std::move(title),
+		.toggled = state->value(),
+		.onClick = [state, changed = std::move(changed)] {
+			const auto next = !state->current();
+			*state = next;
+			changed(next);
+		},
+	});
+}
+
+void Build(SectionBuilder &builder) {
+	if (!Plugins::CompiledIn()) {
+		builder.addDivider();
+		builder.addButton({
+			.title = tr::lng_settings_plugins_unavailable(),
+			.st = &st::settingsButtonNoIcon,
+			.onClick = [] {},
+		});
+		return;
+	}
+
+	builder.addDivider();
+
+	AddToggle(
+		builder,
+		tr::lng_settings_plugins_enable(),
+		Plugins::GlobalEnabled(),
+		[](bool enabled) {
+			Plugins::SetGlobalEnabled(enabled);
+			Plugins::Reload();
+			Ui::Toast::Show(enabled
+				? tr::lng_settings_plugins_enabled(tr::now)
+				: tr::lng_settings_plugins_disabled(tr::now));
+		});
+	builder.addDivider();
+
+	const auto list = Plugins::List();
+	if (list.empty()) {
+		builder.addButton({
+			.title = tr::lng_settings_plugins_empty(),
+			.st = &st::settingsButtonNoIcon,
+			.onClick = [] {},
+		});
+	}
+	for (const auto &plugin : list) {
+		const auto file = plugin.file;
+		const auto subtitle = Subtitle(plugin);
+		auto state = std::make_shared<rpl::variable<bool>>(plugin.enabled);
+		builder.addButton({
+			.title = rpl::single(plugin.title),
+			.label = rpl::single(subtitle),
+			.toggled = state->value(),
+			.onClick = [=] {
+				const auto next = !state->current();
+				*state = next;
+				Plugins::SetEnabled(file, next);
+			},
+		});
+	}
+
+	builder.addDivider();
+
+	AddToggle(builder, tr::lng_settings_plugins_developer(),
+		Plugins::Flag(u"developer"_q, false), [](bool value) {
+			Plugins::SetFlag(u"developer"_q, value);
+		});
+	AddToggle(builder, tr::lng_settings_plugins_compact(),
+		Plugins::Flag(u"compact"_q, false), [](bool value) {
+			Plugins::SetFlag(u"compact"_q, value);
+		});
+	AddToggle(builder, tr::lng_settings_plugins_compat(),
+		Plugins::Flag(u"compat"_q, true), [](bool value) {
+			Plugins::SetFlag(u"compat"_q, value);
+		});
+	AddToggle(builder, tr::lng_settings_plugins_unknown(),
+		Plugins::Flag(u"unknown"_q, false), [](bool value) {
+			Plugins::SetFlag(u"unknown"_q, value);
+		});
+	AddToggle(builder, tr::lng_settings_plugins_static(),
+		Plugins::Flag(u"static"_q, true), [](bool value) {
+			Plugins::SetFlag(u"static"_q, value);
+		});
+	AddToggle(builder, tr::lng_settings_plugins_safe(),
+		Plugins::Flag(u"safe"_q, false), [](bool value) {
+			Plugins::SetFlag(u"safe"_q, value);
+		});
+	builder.addDivider();
+
+	builder.addButton({
+		.title = tr::lng_settings_plugins_open_folder(),
+		.onClick = [] {
+			File::ShowInFolder(Plugins::Folder());
+		},
+	});
+	builder.addButton({
+		.title = tr::lng_settings_plugins_reload(),
+		.onClick = [] {
+			Plugins::Reload();
+			Ui::Toast::Show(tr::lng_settings_plugins_reloaded(tr::now));
+		},
+	});
+	builder.addButton({
+		.title = tr::lng_settings_plugins_docs(),
+		.onClick = [] {
+			File::OpenUrl(cWorkingDir() + u"PLUGINS.md"_q);
+		},
+	});
+	builder.addButton({
+		.title = tr::lng_settings_plugins_sources(),
+		.onClick = [] {
+			File::OpenUrl(u"https://github.com/slimedayu-crypto/telesrach"_q);
+		},
+	});
+	builder.addButton({
+		.title = tr::lng_settings_plugins_sdk(),
+		.st = &st::settingsButtonNoIcon,
+		.onClick = [] {},
+	});
+}
 
 class Plugins final : public Section<Plugins> {
 public:
@@ -48,72 +192,7 @@ const auto kMeta = BuildHelper({
 	.title = &tr::lng_settings_plugins,
 	.icon = &st::menuIconManage,
 }, [](SectionBuilder &builder) {
-	const auto folder = ::Plugins::Folder();
-
-	builder.addButton({
-		.id = u"plugins/open_folder"_q,
-		.title = tr::lng_settings_plugins_open_folder(),
-		.st = &st::settingsButtonNoIcon,
-		.onClick = [folder] {
-			QDir().mkpath(folder);
-			File::Launch(folder);
-		},
-		.keywords = { u"folder"_q, u"open"_q, u"directory"_q },
-	});
-	builder.addButton({
-		.id = u"plugins/reload"_q,
-		.title = tr::lng_settings_plugins_reload(),
-		.st = &st::settingsButtonNoIcon,
-		.onClick = [] {
-			::Plugins::Reload();
-			Ui::Toast::Show(tr::lng_settings_plugins_reloaded(tr::now));
-		},
-		.keywords = { u"reload"_q, u"refresh"_q, u"rescan"_q },
-	});
-
-	builder.addSkip();
-	builder.addDividerText(tr::lng_settings_plugins_description());
-
-	if (!::Plugins::CompiledIn()) {
-		builder.addDividerText(tr::lng_settings_plugins_unavailable());
-		return;
-	} else if (const auto error = ::Plugins::UnavailableReason();
-		!error.isEmpty()) {
-		builder.addDividerText(rpl::single(error));
-	}
-
-	const auto list = ::Plugins::List();
-	builder.addSkip();
-	builder.addSubsectionTitle({
-		.id = u"plugins/installed"_q,
-		.title = tr::lng_settings_plugins_installed(),
-		.keywords = { u"plugins"_q, u"python"_q },
-	});
-
-	if (list.empty()) {
-		builder.addDividerText(tr::lng_settings_plugins_empty());
-		return;
-	}
-
-	for (const auto &info : list) {
-		const auto button = builder.addButton({
-			.id = u"plugins/"_q + info.file,
-			.title = rpl::single(info.title),
-			.st = &st::settingsButtonNoIcon,
-			.toggled = rpl::single(info.enabled),
-			.keywords = { u"plugin"_q, u"python"_q, info.file },
-		});
-		if (button) {
-			const auto file = info.file;
-			button->toggledValue(
-			) | rpl::on_next([=](bool enabled) {
-				::Plugins::SetEnabled(file, enabled);
-			}, button->lifetime());
-		}
-		if (!info.error.isEmpty()) {
-			builder.addDividerText(rpl::single(info.error));
-		}
-	}
+	Build(builder);
 });
 
 const SectionBuildMethod kPluginsSection = kMeta.build;

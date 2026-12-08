@@ -17,7 +17,12 @@ namespace Plugins {
 
 struct PluginInfo {
 	QString file;
+	QString id;
 	QString title;
+	QString version;
+	QString author;
+	QString description;
+	QString sdk;
 	bool enabled = false;
 	bool loaded = false;
 	QString error;
@@ -26,13 +31,19 @@ struct PluginInfo {
 [[nodiscard]] bool CompiledIn();
 [[nodiscard]] QString UnavailableReason();
 [[nodiscard]] QString Folder();
-[[nodiscard]] std::vector<PluginInfo> List();
 
+[[nodiscard]] std::vector<PluginInfo> List();
 void Start();
 void Stop();
 void Reload();
 void SetEnabled(const QString &file, bool enabled);
 
+[[nodiscard]] bool GlobalEnabled();
+void SetGlobalEnabled(bool enabled);
+[[nodiscard]] bool Flag(const QString &key, bool defaultValue);
+void SetFlag(const QString &key, bool value);
+
+[[nodiscard]] bool SendMessageSync(quint64 peerId, const QString &text);
 void NotifyMessage(HistoryItem *item);
 
 } // namespace Plugins

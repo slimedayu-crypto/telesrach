@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "plugins/plugins_manager.h"
 
+#include "plugins/plugins_sdk.h"
+
 #ifdef TDESKTOP_PYTHON_PLUGINS
 #include <Python.h>
 #endif // TDESKTOP_PYTHON_PLUGINS
@@ -26,6 +28,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/text/text_entity.h"
 #include "ui/toast/toast.h"
 
+#include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
 #include <QtCore/QFile>
@@ -34,6 +37,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QJsonObject>
 #include <QtCore/QMap>
 #include <QtCore/QRegularExpression>
+#include <QtCore/QThread>
 #include <QtCore/QTimer>
 
 #include <algorithm>
@@ -48,7 +52,12 @@ constexpr auto kVersion = "1.0";
 
 struct Plugin {
 	QString file;
+	QString id;
 	QString title;
+	QString version;
+	QString author;
+	QString description;
+	QString sdk;
 	bool enabled = false;
 	bool loaded = false;
 	QString error;
@@ -77,6 +86,7 @@ PyObject *_tdesktopModule = nullptr;
 int _moduleCounter = 0;
 
 bool LoadPlugin(Plugin &plugin);
+void DeactivateCompat(PyObject *module);
 #endif // TDESKTOP_PYTHON_PLUGINS
 
 QString StatePath() {
@@ -129,11 +139,125 @@ void WriteStates(const QMap<QString, bool> &states) {
 	}
 }
 
+QString SystemPath() {
+	return Folder() + "/system.json";
+}
+
+QJsonObject ReadSystem() {
+	auto file = QFile(SystemPath());
+	if (!file.open(QIODevice::ReadOnly)) {
+		return QJsonObject();
+	}
+	const auto document = QJsonDocument::fromJson(file.readAll());
+	return document.isObject() ? document.object() : QJsonObject();
+}
+
+void WriteSystem(const QJsonObject &object) {
+	QFile file(SystemPath());
+	if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+		file.write(QJsonDocument(object).toJson(QJsonDocument::Indented));
+	}
+}
+
+bool GlobalEnabledImpl() {
+	const auto system = ReadSystem();
+	const auto value = system.value("enabled");
+	return value.isBool() ? value.toBool() : true;
+}
+
+void SetGlobalEnabledImpl(bool enabled) {
+	auto system = ReadSystem();
+	system.insert("enabled", enabled);
+	WriteSystem(system);
+	if (enabled) {
+		Start();
+	} else {
+		Stop();
+	}
+}
+
+bool FlagImpl(const QString &key, bool defaultValue) {
+	const auto system = ReadSystem();
+	const auto value = system.value(key);
+	return value.isBool() ? value.toBool() : defaultValue;
+}
+
+void SetFlagImpl(const QString &key, bool value) {
+	auto system = ReadSystem();
+	system.insert(key, value);
+	WriteSystem(system);
+}
+
+QString ReadMeta(const QString &source, const QString &name) {
+	const auto pattern = QRegularExpression(
+		"^__" + name + "__\\s*=\\s*[\"'](.*)[\"']\\s*$",
+		QRegularExpression::MultilineOption);
+	const auto match = pattern.match(source);
+	return match.hasMatch() ? match.captured(1).trimmed() : QString();
+}
+
+void FillMeta(Plugin &plugin) {
+	auto file = QFile(Folder() + "/" + plugin.file);
+	if (!file.open(QIODevice::ReadOnly)) {
+		return;
+	}
+	const auto source = QString::fromUtf8(file.readAll());
+	const auto name = ReadMeta(source, u"name"_q);
+	if (!name.isEmpty()) {
+		plugin.title = name;
+	}
+	plugin.id = ReadMeta(source, u"id"_q);
+	plugin.version = ReadMeta(source, u"version"_q);
+	plugin.author = ReadMeta(source, u"author"_q);
+	plugin.description = ReadMeta(source, u"description"_q);
+	plugin.sdk = ReadMeta(source, u"sdk_version"_q);
+	if (plugin.id.isEmpty()) {
+		plugin.id = QFileInfo(plugin.file).completeBaseName();
+	}
+}
+
+bool WriteSdkFiles() {
+	const auto root = Folder() + "/.sdk";
+	const auto marker = QString("//===FILE: ");
+	auto current = QString();
+	auto buffer = QStringList();
+	const auto flush = [&] {
+		if (current.isEmpty()) {
+			return;
+		}
+		const auto path = root + "/" + current;
+		QDir().mkpath(QFileInfo(path).absolutePath());
+		auto file = QFile(path);
+		if (file.open(QIODevice::WriteOnly
+			| QIODevice::Truncate
+			| QIODevice::Text)) {
+			file.write(buffer.join('\n').toUtf8());
+			file.write("\n");
+		}
+		buffer.clear();
+	};
+	const auto lines = QString::fromUtf8(Sdk::kFiles).split('\n');
+	for (const auto &line : lines) {
+		if (line.startsWith(marker)) {
+			flush();
+			current = line.mid(marker.size()).trimmed();
+			if (current.endsWith("===")) {
+				current.chop(3);
+			}
+			current = current.trimmed();
+		} else if (!current.isEmpty()) {
+			buffer.push_back(line);
+		}
+	}
+	flush();
+	return true;
+}
+
 void Refresh() {
 	_plugins.clear();
 	const auto folder = QDir(Folder());
 	const auto files = folder.entryList(
-		{ "*.py" },
+		{ "*.py", "*.plugin" },
 		QDir::Files,
 		QDir::Name);
 	const auto states = ReadStates();
@@ -143,6 +267,7 @@ void Refresh() {
 		plugin.file = file;
 		plugin.title = QFileInfo(file).completeBaseName();
 		plugin.enabled = states.value(file, false);
+		FillMeta(plugin);
 		_plugins.push_back(std::move(plugin));
 	}
 #ifdef TDESKTOP_PYTHON_PLUGINS
@@ -196,10 +321,14 @@ void UnloadPlugin(Plugin &plugin) {
 	if (!plugin.module) {
 		return;
 	}
-	if (PyObject_HasAttrString(plugin.module, "on_unload")) {
+	const auto hasOnUnload = PyObject_HasAttrString(plugin.module, "on_unload");
+	const auto hasAyuUnload = PyObject_HasAttrString(
+		plugin.module,
+		"on_plugin_unload");
+	if (hasOnUnload || hasAyuUnload) {
 		const auto result = PyObject_CallMethod(
 			plugin.module,
-			"on_unload",
+			hasOnUnload ? "on_unload" : "on_plugin_unload",
 			nullptr);
 		if (!result) {
 			WriteLog(u"Plugin '"_q + plugin.file + u"' on_unload error: "_q
@@ -207,6 +336,8 @@ void UnloadPlugin(Plugin &plugin) {
 		} else {
 			Py_DECREF(result);
 		}
+	} else {
+		DeactivateCompat(plugin.module);
 	}
 	if (const auto modules = PyImport_GetModuleDict()) {
 		const auto name = plugin.moduleName.toUtf8();
@@ -217,6 +348,60 @@ void UnloadPlugin(Plugin &plugin) {
 	plugin.module = nullptr;
 	plugin.moduleName.clear();
 	plugin.loaded = false;
+}
+
+QString AttrString(PyObject *object, const char *name) {
+	const auto value = PyObject_GetAttrString(object, name);
+	auto result = QString();
+	if (value && PyUnicode_Check(value)) {
+		if (const auto utf8 = PyUnicode_AsUTF8(value)) {
+			result = QString::fromUtf8(utf8).trimmed();
+		}
+	}
+	Py_XDECREF(value);
+	PyErr_Clear();
+	return result;
+}
+
+bool ActivateCompat(Plugin &plugin, PyObject *module) {
+	const auto compat = PyImport_ImportModule("tdesktop_compat");
+	if (!compat) {
+		plugin.error = FetchPythonError();
+		WriteLog(u"Plugin '"_q + plugin.file
+			+ u"' compat layer error: "_q + plugin.error);
+		return false;
+	}
+	const auto id = plugin.id.toUtf8();
+	const auto result = PyObject_CallMethod(
+		compat,
+		"activate",
+		"Os",
+		module,
+		id.constData());
+	Py_DECREF(compat);
+	if (!result) {
+		plugin.error = FetchPythonError();
+		WriteLog(u"Plugin '"_q + plugin.file
+			+ u"' on_plugin_load error: "_q + plugin.error);
+		return false;
+	}
+	Py_DECREF(result);
+	return true;
+}
+
+void DeactivateCompat(PyObject *module) {
+	const auto compat = PyImport_ImportModule("tdesktop_compat");
+	if (!compat) {
+		PyErr_Clear();
+		return;
+	}
+	const auto result = PyObject_CallMethod(compat, "deactivate", "O", module);
+	if (!result) {
+		PyErr_Clear();
+	} else {
+		Py_DECREF(result);
+	}
+	Py_DECREF(compat);
 }
 
 bool LoadPlugin(Plugin &plugin) {
@@ -286,11 +471,30 @@ bool LoadPlugin(Plugin &plugin) {
 		Py_XDECREF(value);
 		PyErr_Clear();
 	}
+	if (const auto name = AttrString(module, "__name__"); !name.isEmpty()) {
+		plugin.title = name;
+	}
+	if (const auto value = AttrString(module, "__version__"); !value.isEmpty()) {
+		plugin.version = value;
+	}
+	if (const auto value = AttrString(module, "__author__"); !value.isEmpty()) {
+		plugin.author = value;
+	}
+	if (const auto value = AttrString(module, "__description__");
+		!value.isEmpty()) {
+		plugin.description = value;
+	}
+	if (const auto value = AttrString(module, "__sdk_version__");
+		!value.isEmpty()) {
+		plugin.sdk = value;
+	}
 
-	if (PyObject_HasAttrString(module, "on_load")) {
+	const auto hasOnLoad = PyObject_HasAttrString(module, "on_load");
+	const auto hasAyuLoad = PyObject_HasAttrString(module, "on_plugin_load");
+	if (hasOnLoad || hasAyuLoad) {
 		const auto loaded = PyObject_CallMethod(
 			module,
-			"on_load",
+			hasOnLoad ? "on_load" : "on_plugin_load",
 			nullptr);
 		if (!loaded) {
 			plugin.error = FetchPythonError();
@@ -303,6 +507,12 @@ bool LoadPlugin(Plugin &plugin) {
 			return false;
 		}
 		Py_DECREF(loaded);
+	} else if (!ActivateCompat(plugin, module)) {
+		PyDict_DelItemString(modules, nameUtf8.constData());
+		PyErr_Clear();
+		Py_DECREF(module);
+		plugin.moduleName.clear();
+		return false;
 	}
 
 	plugin.module = module;
@@ -401,28 +611,43 @@ Main::Session *ActiveSession() {
 	return &domain.active().session();
 }
 
+bool SendMessageSync(quint64 peerId, const QString &text) {
+	const auto session = ActiveSession();
+	if (!_started || !session || text.isEmpty()) {
+		return false;
+	}
+	const auto id = PeerId(peerId);
+	if (!session->data().peerLoaded(id)) {
+		return false;
+	}
+	const auto history = session->data().history(id);
+	auto message = Api::MessageToSend(Api::SendAction(history));
+	message.textWithTags = {
+		text,
+		TextWithTags::Tags(),
+	};
+	session->api().sendMessage(std::move(message));
+	return true;
+}
+
 PyObject *TdSendMessage(PyObject *, PyObject *args) {
 	unsigned long long peerId = 0;
 	const char *text = nullptr;
 	if (!PyArg_ParseTuple(args, "Ks", &peerId, &text)) {
 		return nullptr;
 	}
-	const auto session = ActiveSession();
-	if (!_started || !session || !text || !*text) {
-		Py_RETURN_FALSE;
+	const auto value = QString::fromUtf8(text ? text : "");
+	const auto app = QCoreApplication::instance();
+	if (app && (QThread::currentThread() != app->thread())) {
+		QMetaObject::invokeMethod(app, [=] {
+			SendMessageSync(peerId, value);
+		}, Qt::QueuedConnection);
+		Py_RETURN_TRUE;
 	}
-	const auto id = PeerId(peerId);
-	if (!session->data().peerLoaded(id)) {
-		Py_RETURN_FALSE;
+	if (SendMessageSync(peerId, value)) {
+		Py_RETURN_TRUE;
 	}
-	const auto history = session->data().history(id);
-	auto message = Api::MessageToSend(Api::SendAction(history));
-	message.textWithTags = {
-		QString::fromUtf8(text),
-		TextWithTags::Tags(),
-	};
-	session->api().sendMessage(std::move(message));
-	Py_RETURN_TRUE;
+	Py_RETURN_FALSE;
 }
 
 PyObject *TdMe(PyObject *, PyObject *) {
@@ -500,15 +725,17 @@ bool SetupPath() {
 		_initError = FetchPythonError();
 		return false;
 	}
-	const auto folder = Folder().toUtf8();
-	const auto object = PyUnicode_FromString(folder.constData());
-	if (!object) {
-		_initError = FetchPythonError();
-		return false;
-	}
-	const auto result = PyList_Insert(path, 0, object);
-	Py_DECREF(object);
-	if (result != 0) {
+	const auto insert = [&](const QString &folder) {
+		const auto utf8 = folder.toUtf8();
+		const auto object = PyUnicode_FromString(utf8.constData());
+		if (!object) {
+			return false;
+		}
+		const auto result = PyList_Insert(path, 0, object);
+		Py_DECREF(object);
+		return (result == 0);
+	};
+	if (!insert(Folder()) || !insert(Folder() + "/.sdk")) {
 		_initError = FetchPythonError();
 		return false;
 	}
@@ -517,6 +744,22 @@ bool SetupPath() {
 #endif // TDESKTOP_PYTHON_PLUGINS
 
 } // namespace
+
+bool GlobalEnabled() {
+	return GlobalEnabledImpl();
+}
+
+void SetGlobalEnabled(bool enabled) {
+	SetGlobalEnabledImpl(enabled);
+}
+
+bool Flag(const QString &key, bool defaultValue) {
+	return FlagImpl(key, defaultValue);
+}
+
+void SetFlag(const QString &key, bool value) {
+	SetFlagImpl(key, value);
+}
 
 bool CompiledIn() {
 #ifdef TDESKTOP_PYTHON_PLUGINS
@@ -545,7 +788,12 @@ std::vector<PluginInfo> List() {
 	for (const auto &plugin : _plugins) {
 		result.push_back({
 			.file = plugin.file,
+			.id = plugin.id,
 			.title = plugin.title,
+			.version = plugin.version,
+			.author = plugin.author,
+			.description = plugin.description,
+			.sdk = plugin.sdk,
 			.enabled = plugin.enabled,
 			.loaded = plugin.loaded,
 			.error = plugin.error,
@@ -561,6 +809,11 @@ void Start() {
 	}
 	QDir().mkpath(Folder());
 	_initError.clear();
+	WriteSdkFiles();
+	if (!GlobalEnabledImpl()) {
+		Refresh();
+		return;
+	}
 	WriteLog(u"Starting the Python plugin system."_q);
 
 	auto config = PyConfig();
@@ -639,6 +892,7 @@ void Stop() {
 	}
 	Py_FinalizeEx();
 #endif // TDESKTOP_PYTHON_PLUGINS
+	Refresh();
 }
 
 void Reload() {
