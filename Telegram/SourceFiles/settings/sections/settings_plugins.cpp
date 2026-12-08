@@ -87,6 +87,17 @@ void Build(SectionBuilder &builder) {
 				? tr::lng_settings_plugins_enabled(tr::now)
 				: tr::lng_settings_plugins_disabled(tr::now));
 		});
+
+	AddToggle(
+		builder,
+		rpl::single(u"Защита от скриншотов (exitfy)"_q),
+		Plugins::ScreenshotProtectionEnabled(),
+		[](bool enabled) {
+			Plugins::SetScreenshotProtection(enabled);
+			Ui::Toast::Show(enabled
+				? u"Скриншоты окна заблокированы"_q
+				: u"Скриншоты окна разрешены"_q);
+		});
 	builder.addDivider();
 
 	const auto list = Plugins::List();

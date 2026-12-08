@@ -84,3 +84,18 @@ Python threads to call the `tdesktop` API.
 
 Errors from a plugin are written to `plugins.log` and shown in Settings when
 the section is reopened.
+
+## Совместимость с плагинами AyuGram (Android)
+
+Файлы `*.plugin` от AyuGram загружаются: менеджер читает метаданные
+(`__name__`, `__version__`, `__author__`, `__description__`, `__sdk_version__`)
+и вызывает `on_plugin_load` / `on_plugin_unload` у класса-плагина.
+
+Полностью работать на десктопе не могут (нужны внутренности Android-клиента):
+AdBlock, exitfy, th3_proxy_tools, shareui_dkta, tg-streaks и DEX-ядро Custom Profile.
+
+Перенесено на десктоп:
+- Custom Profile — градиентная шапка профиля (Настройки → Плагины).
+- Message Repeater — `repeater_pro.py`: `.spam N текст`, `.spamstop`.
+- Auto Sender — `auto_sender.py`: `.auto N текст`, `.autostop`.
+- exitfy — «Защита от скриншотов» в Настройках → Плагины.

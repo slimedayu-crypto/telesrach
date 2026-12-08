@@ -46,6 +46,9 @@ void SetFlag(const QString &key, bool value);
 [[nodiscard]] int IntFlag(const QString &key, int defaultValue);
 void SetIntFlag(const QString &key, int value);
 
+[[nodiscard]] bool ScreenshotProtectionEnabled();
+void SetScreenshotProtection(bool enabled);
+
 [[nodiscard]] bool SendMessageSync(quint64 peerId, const QString &text);
 void NotifyMessage(HistoryItem *item);
 

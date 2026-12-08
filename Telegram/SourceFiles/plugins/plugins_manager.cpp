@@ -39,6 +39,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QRegularExpression>
 #include <QtCore/QThread>
 #include <QtCore/QTimer>
+#include <QtGui/QGuiApplication>
+#include <QtGui/QWindow>
+
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif // Q_OS_WIN
+#include <QtCore/QTimer>
 
 #include <algorithm>
 #include <utility>
@@ -781,6 +788,33 @@ void SetIntFlag(const QString &key, int value) {
 	SetIntFlagImpl(key, value);
 }
 
+namespace {
+#ifdef Q_OS_WIN
+constexpr auto kExcludeFromCapture = DWORD(0x00000011);
+#endif // Q_OS_WIN
+
+void ApplyScreenshotProtection(bool enabled) {
+#ifdef Q_OS_WIN
+	const auto flag = enabled ? kExcludeFromCapture : DWORD(0);
+	for (const auto window : QGuiApplication::topLevelWindows()) {
+		if (window->isVisible()) {
+			SetWindowDisplayAffinity(HWND(window->winId()), flag);
+		}
+	}
+#endif // Q_OS_WIN
+}
+
+} // namespace
+
+bool ScreenshotProtectionEnabled() {
+	return Flag(u"screenshot_protection"_q, false);
+}
+
+void SetScreenshotProtection(bool enabled) {
+	SetFlag(u"screenshot_protection"_q, enabled);
+	ApplyScreenshotProtection(enabled);
+}
+
 bool CompiledIn() {
 #ifdef TDESKTOP_PYTHON_PLUGINS
 	return true;
@@ -823,6 +857,11 @@ std::vector<PluginInfo> List() {
 }
 
 void Start() {
+	if (ScreenshotProtectionEnabled()) {
+		QTimer::singleShot(3000, [] {
+			ApplyScreenshotProtection(true);
+		});
+	}
 #ifdef TDESKTOP_PYTHON_PLUGINS
 	if (_started) {
 		return;
