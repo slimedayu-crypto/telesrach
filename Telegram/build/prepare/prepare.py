@@ -1960,7 +1960,7 @@ version: 3
 """)
 
 stage('wallet-engine', """
-version: 3
+version: 4
 depends:patches/wallet-engine.patch
 win:
     SET "GIT_LFS_SKIP_SMUDGE=1"
@@ -1971,6 +1971,7 @@ win_mac:
     cd wallet-engine
     git checkout """ + walletEngineRevision + """
     git apply ../patches/wallet-engine.patch
+    git apply ../patches/wallet-engine-serde.patch
 """)
 
 # Every Rust library is built into one archive. A Rust staticlib carries its
@@ -1989,7 +1990,7 @@ win_mac:
 # flushes a cache whose generated source the CI prune had already deleted.
 # The wallet-engine patch rewrites those sources, so it is a dependency here.
 stage('tdesktop_rust', """
-version: 3.""" + tlottieRevision + '.' + walletEngineRevision + """
+version: 4.""" + tlottieRevision + '.' + walletEngineRevision + """
 depends:patches/wallet-engine.patch
 win:
     SET "RUSTUP_HOME=%THIRDPARTY_DIR%\\rust\\rustup"

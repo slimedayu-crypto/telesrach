@@ -60,6 +60,13 @@ jobs:
           restore-keys: |
             tbuild-libs-
 
+      - name: Patch wallet-engine serde pin
+        shell: pwsh
+        run: |
+          $dir = "$env:TBUILD\Libraries\win64\patches"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item "$env:GITHUB_WORKSPACE\Telegram\build\prepare\wallet-engine-serde.patch" $dir -Force
+
       - name: Prepare dependencies
         shell: cmd
         run: |
