@@ -124,6 +124,9 @@ void Build(SectionBuilder &builder) {
 		});
 	}
 
+	builder.addDividerText(rpl::single(
+		u"Форматы: .py (Python), .js (JavaScript), .dll (C++), "
+		u"HTML/CSS — для окон плагинов."_q));
 	builder.addDivider();
 	builder.addSubsectionTitle(rpl::single(u"Custom Profile"_q));
 	builder.addDividerText(rpl::single(

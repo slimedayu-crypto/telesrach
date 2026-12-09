@@ -136,8 +136,10 @@ jobs:
           New-Item -ItemType Directory -Force artifact\plugins | Out-Null
           $docs = "$env:TBUILD\tdesktop\docs"
           if (Test-Path "$docs\PLUGINS.md") { Copy-Item "$docs\PLUGINS.md" artifact\ }
-          foreach ($sample in 'hello.py', 'plugins\hello.py') {
-            if (Test-Path "$docs\$sample") { Copy-Item "$docs\$sample" artifact\plugins\; break }
+          foreach ($sample in 'hello.py', 'hello.js', 'hello_native.cpp') {
+            if (Test-Path "$docs\plugins\$sample") {
+              Copy-Item "$docs\plugins\$sample" artifact\plugins\
+            }
           }
           Get-ChildItem artifact -Recurse | Select-Object FullName, Length
 

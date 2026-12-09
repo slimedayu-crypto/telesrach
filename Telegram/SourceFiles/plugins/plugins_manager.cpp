@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "plugins/plugins_manager.h"
 
+#include "plugins/plugins_native_api.h"
 #include "plugins/plugins_sdk.h"
 
 #ifdef TDESKTOP_PYTHON_PLUGINS
@@ -35,17 +36,24 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QFileInfo>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
+#include <QtCore/QLibrary>
 #include <QtCore/QMap>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QThread>
 #include <QtCore/QTimer>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QWindow>
+#include <QtWidgets/QDialog>
+#include <QtWidgets/QTextBrowser>
+#include <QtWidgets/QVBoxLayout>
 
 #ifdef Q_OS_WIN
 #include <windows.h>
 #endif // Q_OS_WIN
-#include <QtCore/QTimer>
+
+#pragma warning(push, 0)
+#include "../../ThirdParty/duktape/duktape.c"
+#pragma warning(pop)
 
 #include <algorithm>
 #include <utility>
@@ -56,6 +64,12 @@ namespace {
 #ifdef TDESKTOP_PYTHON_PLUGINS
 constexpr auto kVersion = "1.0";
 #endif // TDESKTOP_PYTHON_PLUGINS
+
+enum class Kind {
+	Python,
+	Js,
+	Native,
+};
 
 struct Plugin {
 	QString file;
@@ -68,10 +82,15 @@ struct Plugin {
 	bool enabled = false;
 	bool loaded = false;
 	QString error;
+	Kind kind = Kind::Python;
 #ifdef TDESKTOP_PYTHON_PLUGINS
 	QString moduleName;
 	PyObject *module = nullptr;
 #endif
+	duk_context *js = nullptr;
+	QLibrary *library = nullptr;
+	void (*nativeShutdown)() = nullptr;
+	void (*nativeMessage)(const TdPluginMessage *) = nullptr;
 };
 
 struct MessageEvent {
@@ -91,8 +110,15 @@ QString _initError;
 #ifdef TDESKTOP_PYTHON_PLUGINS
 PyObject *_tdesktopModule = nullptr;
 int _moduleCounter = 0;
+#endif // TDESKTOP_PYTHON_PLUGINS
 
 bool LoadPlugin(Plugin &plugin);
+bool LoadJsPlugin(Plugin &plugin);
+bool LoadNativePlugin(Plugin &plugin);
+void UnloadPlugin(Plugin &plugin);
+void ShowHtmlDialog(const QString &title, const QString &html);
+
+#ifdef TDESKTOP_PYTHON_PLUGINS
 void DeactivateCompat(PyObject *module);
 #endif // TDESKTOP_PYTHON_PLUGINS
 
@@ -276,7 +302,7 @@ void Refresh() {
 	_plugins.clear();
 	const auto folder = QDir(Folder());
 	const auto files = folder.entryList(
-		{ "*.py", "*.plugin" },
+		{ "*.py", "*.plugin", "*.js", "*.dll" },
 		QDir::Files,
 		QDir::Name);
 	const auto states = ReadStates();
@@ -289,7 +315,6 @@ void Refresh() {
 		FillMeta(plugin);
 		_plugins.push_back(std::move(plugin));
 	}
-#ifdef TDESKTOP_PYTHON_PLUGINS
 	if (_started) {
 		for (auto &plugin : _plugins) {
 			if (plugin.enabled) {
@@ -297,7 +322,6 @@ void Refresh() {
 			}
 		}
 	}
-#endif
 }
 
 #ifdef TDESKTOP_PYTHON_PLUGINS
@@ -337,6 +361,35 @@ QString ModuleName(const QString &file, int index) {
 }
 
 void UnloadPlugin(Plugin &plugin) {
+	if (plugin.kind == Kind::Js) {
+		if (plugin.js) {
+			if (duk_get_global_string(plugin.js, "onUnload")) {
+				if (duk_pcall(plugin.js, 0) != 0) {
+					WriteLog(u"Plugin '"_q + plugin.file + u"' onUnload error: "_q
+						+ QString::fromUtf8(duk_safe_to_string(plugin.js, -1)));
+				}
+				duk_pop(plugin.js);
+			}
+			duk_destroy_heap(plugin.js);
+			plugin.js = nullptr;
+		}
+		plugin.loaded = false;
+		return;
+	}
+	if (plugin.kind == Kind::Native) {
+		if (plugin.nativeShutdown) {
+			plugin.nativeShutdown();
+		}
+		if (plugin.library) {
+			plugin.library->unload();
+			delete plugin.library;
+			plugin.library = nullptr;
+		}
+		plugin.nativeShutdown = nullptr;
+		plugin.nativeMessage = nullptr;
+		plugin.loaded = false;
+		return;
+	}
 	if (!plugin.module) {
 		return;
 	}
@@ -423,7 +476,228 @@ void DeactivateCompat(PyObject *module) {
 	Py_DECREF(compat);
 }
 
-bool LoadPlugin(Plugin &plugin) {
+bool SendMessageSync(quint64 peerId, const QString &text);
+Main::Session *ActiveSession();
+
+duk_ret_t JsLog(duk_context *ctx) {
+	const auto text = QString::fromUtf8(duk_require_string(ctx, 0));
+	WriteLog(u"[js] "_q + text);
+	return 0;
+}
+
+duk_ret_t JsNotify(duk_context *ctx) {
+	const auto text = QString::fromUtf8(duk_require_string(ctx, 0));
+	crl::on_main([=] { Ui::Toast::Show(text); });
+	return 0;
+}
+
+duk_ret_t JsSend(duk_context *ctx) {
+	const auto peer = quint64(duk_require_number(ctx, 0));
+	const auto text = QString::fromUtf8(duk_require_string(ctx, 1));
+	duk_push_boolean(ctx, SendMessageSync(peer, text) ? 1 : 0);
+	return 1;
+}
+
+duk_ret_t JsMe(duk_context *ctx) {
+	duk_push_object(ctx);
+	if (const auto session = ActiveSession()) {
+		const auto user = session->user();
+		duk_push_number(ctx, double(user->id.value));
+		duk_put_prop_string(ctx, -2, "id");
+		duk_push_string(ctx, user->name().toUtf8().constData());
+		duk_put_prop_string(ctx, -2, "name");
+	}
+	return 1;
+}
+
+void ShowHtmlDialog(const QString &title, const QString &html) {
+	crl::on_main([=] {
+		auto dialog = new QDialog;
+		dialog->setWindowTitle(title);
+		dialog->resize(720, 620);
+		auto layout = new QVBoxLayout(dialog);
+		auto view = new QTextBrowser(dialog);
+		view->setOpenExternalLinks(true);
+		view->setHtml(html);
+		layout->addWidget(view);
+		dialog->setAttribute(Qt::WA_DeleteOnClose);
+		dialog->show();
+		dialog->raise();
+		dialog->activateWindow();
+	});
+}
+
+duk_ret_t JsShowHtml(duk_context *ctx) {
+	const auto title = QString::fromUtf8(duk_require_string(ctx, 0));
+	const auto html = QString::fromUtf8(duk_require_string(ctx, 1));
+	ShowHtmlDialog(title, html);
+	return 0;
+}
+
+void RegisterJsApi(duk_context *ctx) {
+	duk_push_global_object(ctx);
+	duk_push_object(ctx);
+	duk_push_c_function(ctx, JsLog, 1);
+	duk_put_prop_string(ctx, -2, "log");
+	duk_push_c_function(ctx, JsNotify, 1);
+	duk_put_prop_string(ctx, -2, "notify");
+	duk_push_c_function(ctx, JsSend, 2);
+	duk_put_prop_string(ctx, -2, "sendMessage");
+	duk_push_c_function(ctx, JsMe, 0);
+	duk_put_prop_string(ctx, -2, "me");
+	duk_push_c_function(ctx, JsShowHtml, 2);
+	duk_put_prop_string(ctx, -2, "showHtml");
+	duk_push_string(ctx, Folder().toUtf8().constData());
+	duk_put_prop_string(ctx, -2, "pluginDir");
+	duk_put_prop_string(ctx, -2, "tdesktop");
+	duk_pop(ctx);
+}
+
+QString JsGlobalString(duk_context *ctx, const char *name) {
+	if (!duk_get_global_string(ctx, name)) {
+		duk_pop(ctx);
+		return QString();
+	}
+	auto result = QString();
+	if (duk_is_string(ctx, -1)) {
+		result = QString::fromUtf8(duk_to_string(ctx, -1));
+	}
+	duk_pop(ctx);
+	return result;
+}
+
+bool LoadJsPlugin(Plugin &plugin) {
+	const auto path = Folder() + "/" + plugin.file;
+	auto file = QFile(path);
+	if (!file.open(QIODevice::ReadOnly)) {
+		plugin.error = u"Could not read \""_q + path + u"\"."_q;
+		WriteLog(plugin.error);
+		return false;
+	}
+	const auto source = file.readAll();
+	auto ctx = duk_create_heap_default();
+	if (!ctx) {
+		plugin.error = u"Could not create a JavaScript context."_q;
+		WriteLog(plugin.error);
+		return false;
+	}
+	RegisterJsApi(ctx);
+	if (duk_peval_lstring(ctx, source.constData(), size_t(source.size())) != 0) {
+		plugin.error = QString::fromUtf8(duk_safe_to_string(ctx, -1));
+		duk_pop(ctx);
+		WriteLog(u"Plugin '"_q + plugin.file + u"' js error: "_q + plugin.error);
+		duk_destroy_heap(ctx);
+		return false;
+	}
+	duk_pop(ctx);
+	if (const auto value = JsGlobalString(ctx, "PLUGIN_NAME"); !value.isEmpty()) {
+		plugin.title = value;
+	}
+	if (const auto value = JsGlobalString(ctx, "PLUGIN_VERSION"); !value.isEmpty()) {
+		plugin.version = value;
+	}
+	if (const auto value = JsGlobalString(ctx, "PLUGIN_AUTHOR"); !value.isEmpty()) {
+		plugin.author = value;
+	}
+	if (const auto value = JsGlobalString(ctx, "PLUGIN_DESCRIPTION"); !value.isEmpty()) {
+		plugin.description = value;
+	}
+	if (duk_get_global_string(ctx, "onLoad")) {
+		if (duk_pcall(ctx, 0) != 0) {
+			plugin.error = QString::fromUtf8(duk_safe_to_string(ctx, -1));
+			WriteLog(u"Plugin '"_q + plugin.file + u"' onLoad error: "_q + plugin.error);
+		}
+		duk_pop(ctx);
+	}
+	plugin.kind = Kind::Js;
+	plugin.js = ctx;
+	plugin.loaded = true;
+	plugin.error.clear();
+	WriteLog(u"Plugin '"_q + plugin.file + u"' (js) loaded."_q);
+	return true;
+}
+
+void NativeLog(const char *utf8) {
+	WriteLog(QString::fromUtf8(utf8));
+}
+
+void NativeNotify(const char *utf8) {
+	const auto text = QString::fromUtf8(utf8);
+	crl::on_main([=] { Ui::Toast::Show(text); });
+}
+
+int NativeSend(uint64_t peerId, const char *utf8) {
+	return SendMessageSync(peerId, QString::fromUtf8(utf8)) ? 1 : 0;
+}
+
+uint64_t NativeMe() {
+	const auto session = ActiveSession();
+	return session ? uint64_t(session->user()->id.value) : 0;
+}
+
+bool LoadNativePlugin(Plugin &plugin) {
+	const auto path = Folder() + "/" + plugin.file;
+	auto library = new QLibrary(path);
+	if (!library->load()) {
+		plugin.error = library->errorString();
+		WriteLog(u"Plugin '"_q + plugin.file + u"' load error: "_q + plugin.error);
+		delete library;
+		return false;
+	}
+	const auto apiVersion = reinterpret_cast<uint32_t(*)()>(
+		library->resolve("tdplugin_api_version"));
+	const auto init = reinterpret_cast<uint32_t(*)(const TdPluginHost *)>(
+		library->resolve("tdplugin_init"));
+	if (!init || (apiVersion && apiVersion() != TD_PLUGIN_API_VERSION)) {
+		plugin.error = u"Unsupported native plugin ABI."_q;
+		WriteLog(u"Plugin '"_q + plugin.file + u"': "_q + plugin.error);
+		library->unload();
+		delete library;
+		return false;
+	}
+	auto host = TdPluginHost();
+	host.version = TD_PLUGIN_API_VERSION;
+	host.log = &NativeLog;
+	host.notify = &NativeNotify;
+	host.sendMessage = &NativeSend;
+	host.meId = &NativeMe;
+	if (init(&host) != 0) {
+		plugin.error = u"tdplugin_init failed."_q;
+		WriteLog(u"Plugin '"_q + plugin.file + u"': "_q + plugin.error);
+		library->unload();
+		delete library;
+		return false;
+	}
+	const auto meta = [&](const char *symbol) -> QString {
+		const auto fn = reinterpret_cast<const char*(*)()>(
+			library->resolve(symbol));
+		return fn ? QString::fromUtf8(fn()) : QString();
+	};
+	if (const auto value = meta("tdplugin_name"); !value.isEmpty()) {
+		plugin.title = value;
+	}
+	if (const auto value = meta("tdplugin_version"); !value.isEmpty()) {
+		plugin.version = value;
+	}
+	if (const auto value = meta("tdplugin_author"); !value.isEmpty()) {
+		plugin.author = value;
+	}
+	if (const auto value = meta("tdplugin_description"); !value.isEmpty()) {
+		plugin.description = value;
+	}
+	plugin.nativeShutdown = reinterpret_cast<void(*)()>(
+		library->resolve("tdplugin_shutdown"));
+	plugin.nativeMessage = reinterpret_cast<void(*)(const TdPluginMessage*)>(
+		library->resolve("tdplugin_on_message"));
+	plugin.library = library;
+	plugin.kind = Kind::Native;
+	plugin.loaded = true;
+	plugin.error.clear();
+	WriteLog(u"Plugin '"_q + plugin.file + u"' (native) loaded."_q);
+	return true;
+}
+
+bool LoadPythonPlugin(Plugin &plugin) {
 	if (plugin.loaded || plugin.module) {
 		return plugin.loaded;
 	}
@@ -541,6 +815,75 @@ bool LoadPlugin(Plugin &plugin) {
 	return true;
 }
 
+bool LoadPlugin(Plugin &plugin) {
+	if (plugin.loaded) {
+		return true;
+	}
+	const auto suffix = QFileInfo(plugin.file).suffix().toLower();
+	if (suffix == u"js"_q) {
+		return LoadJsPlugin(plugin);
+	} else if (suffix == u"dll"_q) {
+		return LoadNativePlugin(plugin);
+	}
+#ifdef TDESKTOP_PYTHON_PLUGINS
+	return LoadPythonPlugin(plugin);
+#else // TDESKTOP_PYTHON_PLUGINS
+	plugin.error = u"Python plugins are not supported in this build."_q;
+	WriteLog(plugin.error);
+	return false;
+#endif // TDESKTOP_PYTHON_PLUGINS
+}
+
+void DispatchNative(Plugin &plugin, const MessageEvent &event) {
+	if (!plugin.nativeMessage) {
+		return;
+	}
+	const auto text = event.text.toUtf8();
+	const auto chat = event.chat.toUtf8();
+	auto message = TdPluginMessage();
+	message.text = text.constData();
+	message.chat = chat.constData();
+	message.peerId = event.peerId;
+	message.msgId = event.msgId;
+	message.fromId = event.fromId;
+	message.date = event.date;
+	message.out = event.out;
+	plugin.nativeMessage(&message);
+}
+
+void DispatchJs(Plugin &plugin, const MessageEvent &event) {
+	auto ctx = plugin.js;
+	if (!ctx || !duk_get_global_string(ctx, "onMessage")) {
+		if (ctx) {
+			duk_pop(ctx);
+		}
+		return;
+	}
+	const auto push = [&](const char *name, double value) {
+		duk_push_number(ctx, value);
+		duk_put_prop_string(ctx, -2, name);
+	};
+	const auto pushText = [&](const char *name, const QString &value) {
+		duk_push_string(ctx, value.toUtf8().constData());
+		duk_put_prop_string(ctx, -2, name);
+	};
+	duk_push_object(ctx);
+	pushText("text", event.text);
+	pushText("chat", event.chat);
+	push("peer_id", double(event.peerId));
+	push("msg_id", double(event.msgId));
+	push("from_id", double(event.fromId));
+	push("date", double(event.date));
+	duk_push_boolean(ctx, event.out ? 1 : 0);
+	duk_put_prop_string(ctx, -2, "out");
+	if (duk_pcall(ctx, 1) != 0) {
+		plugin.error = QString::fromUtf8(duk_safe_to_string(ctx, -1));
+		WriteLog(u"Plugin '"_q + plugin.file + u"' onMessage error: "_q
+			+ plugin.error);
+	}
+	duk_pop(ctx);
+}
+
 void DispatchMessage(const MessageEvent &event) {
 	if (!_started) {
 		return;
@@ -579,10 +922,18 @@ void DispatchMessage(const MessageEvent &event) {
 	setString("chat", event.chat);
 
 	for (auto &plugin : _plugins) {
-		if (!plugin.loaded || !plugin.module) {
+		if (!plugin.loaded) {
 			continue;
 		}
-		if (!PyObject_HasAttrString(plugin.module, "on_message")) {
+		if (plugin.kind == Kind::Js) {
+			DispatchJs(plugin, event);
+			continue;
+		} else if (plugin.kind == Kind::Native) {
+			DispatchNative(plugin, event);
+			continue;
+		}
+		if (!plugin.module
+			|| !PyObject_HasAttrString(plugin.module, "on_message")) {
 			continue;
 		}
 		const auto result = PyObject_CallMethod(
@@ -695,9 +1046,21 @@ PyObject *TdMe(PyObject *, PyObject *) {
 	return dict;
 }
 
+PyObject *TdShowHtml(PyObject *, PyObject *args) {
+	const char *title = nullptr;
+	const char *html = nullptr;
+	if (!PyArg_ParseTuple(args, "ss", &title, &html)) {
+		return nullptr;
+	}
+	ShowHtmlDialog(QString::fromUtf8(title), QString::fromUtf8(html));
+	Py_RETURN_NONE;
+}
+
 PyMethodDef TdesktopMethods[] = {
 	{ "log", TdLog, METH_VARARGS, "Write a line to plugins.log." },
 	{ "notify", TdNotify, METH_VARARGS, "Show an in-app toast notification." },
+	{ "show_html", TdShowHtml, METH_VARARGS,
+		"Show an HTML/CSS window: show_html(title, html)." },
 	{ "send_message", TdSendMessage, METH_VARARGS,
 		"Send a text message to a peer id. Returns True on success." },
 	{ "me", TdMe, METH_NOARGS, "Return the current user as a dict." },

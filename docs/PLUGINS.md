@@ -99,3 +99,14 @@ AdBlock, exitfy, th3_proxy_tools, shareui_dkta, tg-streaks и DEX-ядро Custo
 - Message Repeater — `repeater_pro.py`: `.spam N текст`, `.spamstop`.
 - Auto Sender — `auto_sender.py`: `.auto N текст`, `.autostop`.
 - exitfy — «Защита от скриншотов» в Настройках → Плагины.
+## Plugin languages
+
+- `.py`  - Python 3.10 (embedded CPython)
+- `.js`  - JavaScript (Duktape, ES5.1)
+- `.dll` - native C++ plugin via ABI in `plugins/plugins_native_api.h`
+- HTML/CSS - for plugin windows: `show_html(title, html)` / JS `tdesktop.showHtml(title, html)`
+
+JS API: `tdesktop.log`, `.notify`, `.sendMessage(peerId, text)`, `.me()`,
+`.showHtml`, `.pluginDir`, `.dataDir`.
+Callbacks: `onLoad()`, `onMessage(msg)`, `onUnload()`.
+`msg` = `{ text, chat, peer_id, msg_id, from_id, date, out }`.
