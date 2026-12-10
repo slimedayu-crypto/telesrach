@@ -124,7 +124,7 @@ jobs:
 
       - name: Upload build log
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: build-log
           path: D:\TBuild\build.log
@@ -177,7 +177,7 @@ jobs:
           if ($missing.Count -gt 0) { throw "missing DLLs: $($missing -join ', ')" }
 
       - name: Upload Telegram.exe
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Telegram-windows-x64
           path: artifact/*
