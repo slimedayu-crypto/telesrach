@@ -110,12 +110,19 @@ QString _initError;
 #ifdef TDESKTOP_PYTHON_PLUGINS
 PyObject *_tdesktopModule = nullptr;
 int _moduleCounter = 0;
+QString _currentFile;
+struct UiItem final {
+	QString file;
+	QString title;
+};
+std::vector<UiItem> _uiItems;
 #endif // TDESKTOP_PYTHON_PLUGINS
 
 bool LoadPlugin(Plugin &plugin);
 bool LoadJsPlugin(Plugin &plugin);
 bool LoadNativePlugin(Plugin &plugin);
 void UnloadPlugin(Plugin &plugin);
+void AddUiItem(const QString &title);
 void ShowHtmlDialog(const QString &title, const QString &html);
 
 #ifdef TDESKTOP_PYTHON_PLUGINS
@@ -534,6 +541,21 @@ duk_ret_t JsShowHtml(duk_context *ctx) {
 	return 0;
 }
 
+duk_ret_t JsUiAddItem(duk_context *ctx) {
+	const auto title = duk_get_string(ctx, 0);
+	if (title && !_currentFile.isEmpty()) {
+		AddUiItem(QString::fromUtf8(title));
+	}
+	return 0;
+}
+
+duk_ret_t JsUiBanner(duk_context *ctx) {
+	SetIntFlagImpl(
+		u"custom_banner_preset"_q,
+		duk_is_number(ctx, 0) ? int(duk_get_number(ctx, 0)) : 0);
+	return 0;
+}
+
 void RegisterJsApi(duk_context *ctx) {
 	duk_push_global_object(ctx);
 	duk_push_object(ctx);
@@ -547,6 +569,14 @@ void RegisterJsApi(duk_context *ctx) {
 	duk_put_prop_string(ctx, -2, "me");
 	duk_push_c_function(ctx, JsShowHtml, 2);
 	duk_put_prop_string(ctx, -2, "showHtml");
+	duk_push_object(ctx);
+	duk_push_c_function(ctx, JsUiAddItem, 1);
+	duk_put_prop_string(ctx, -2, "addSettingsItem");
+	duk_push_c_function(ctx, JsUiBanner, 1);
+	duk_put_prop_string(ctx, -2, "setBannerPreset");
+	duk_push_c_function(ctx, JsShowHtml, 2);
+	duk_put_prop_string(ctx, -2, "showHtml");
+	duk_put_prop_string(ctx, -2, "ui");
 	duk_push_string(ctx, Folder().toUtf8().constData());
 	duk_put_prop_string(ctx, -2, "pluginDir");
 	duk_put_prop_string(ctx, -2, "tdesktop");
@@ -815,11 +845,54 @@ bool LoadPythonPlugin(Plugin &plugin) {
 	return true;
 }
 
+QString ReadSourceText(const QString &path) {
+	auto file = QFile(path);
+	if (!file.open(QIODevice::ReadOnly)) {
+		return QString();
+	}
+	return QString::fromUtf8(file.readAll());
+}
+
+QString DangerousPattern(const QString &source) {
+	static const QString patterns[] = {
+		u"socket"_q,
+		u"subprocess"_q,
+		u"ctypes"_q,
+		u"urllib"_q,
+		u"http.client"_q,
+		u"requests"_q,
+		u"os.system"_q,
+		u"popen"_q,
+	};
+	for (const auto &pattern : patterns) {
+		if (source.contains(pattern)) {
+			return pattern;
+		}
+	}
+	return QString();
+}
+
 bool LoadPlugin(Plugin &plugin) {
 	if (plugin.loaded) {
 		return true;
 	}
+	_currentFile = plugin.file;
 	const auto suffix = QFileInfo(plugin.file).suffix().toLower();
+	if (FlagImpl(u"safe"_q, true)) {
+		const auto found = DangerousPattern(ReadSourceText(plugin.file));
+		if (!found.isEmpty()) {
+			plugin.error = u"заблокирован безопасным режимом ("_q
+				+ found + u")"_q;
+			WriteLog(u"Plugin '"_q + plugin.file + u"': "_q + plugin.error);
+			return false;
+		}
+	}
+	if ((suffix == u"dll"_q) && !FlagImpl(u"unknown"_q, false)) {
+		plugin.error = u"нативные DLL отключены: включите "
+			u"«Неизвестные источники»"_q;
+		WriteLog(u"Plugin '"_q + plugin.file + u"': "_q + plugin.error);
+		return false;
+	}
 	if (suffix == u"js"_q) {
 		return LoadJsPlugin(plugin);
 	} else if (suffix == u"dll"_q) {
@@ -888,6 +961,11 @@ void DispatchMessage(const MessageEvent &event) {
 	if (!_started) {
 		return;
 	}
+	if (FlagImpl(u"developer"_q, false)) {
+		WriteLog(u"dispatch: from="_q + QString::number(event.fromId)
+			+ u" out="_q + (event.out ? u"1"_q : u"0"_q)
+			+ u" text="_q + event.text.left(120));
+	}
 	const auto dict = PyDict_New();
 	if (!dict) {
 		FetchPythonError();
@@ -925,6 +1003,7 @@ void DispatchMessage(const MessageEvent &event) {
 		if (!plugin.loaded) {
 			continue;
 		}
+		_currentFile = plugin.file;
 		if (plugin.kind == Kind::Js) {
 			DispatchJs(plugin, event);
 			continue;
@@ -951,6 +1030,153 @@ void DispatchMessage(const MessageEvent &event) {
 	}
 	Py_DECREF(dict);
 }
+
+void AddUiItem(const QString &title) {
+	for (const auto &item : _uiItems) {
+		if (item.file == _currentFile && item.title == title) {
+			return;
+		}
+	}
+	_uiItems.push_back({ _currentFile, title });
+}
+
+bool InterceptOutgoingImpl(const QString &text, quint64 peerId) {
+	if (!_started || text.isEmpty()) {
+		return false;
+	}
+	const auto utf8 = text.toUtf8();
+	const auto peer = double(peerId);
+	auto blocked = false;
+	for (auto &plugin : _plugins) {
+		if (!plugin.loaded) {
+			continue;
+		}
+		if (plugin.kind == Kind::Js) {
+			auto ctx = plugin.js;
+			if (!ctx || !duk_get_global_string(ctx, "onOutgoing")) {
+				if (ctx) {
+					duk_pop(ctx);
+				}
+				continue;
+			}
+			duk_push_string(ctx, utf8.constData());
+			duk_push_number(ctx, peer);
+			if (duk_pcall(ctx, 2) != 0) {
+				plugin.error = QString::fromUtf8(duk_safe_to_string(ctx, -1));
+				WriteLog(u"Plugin '"_q + plugin.file
+					+ u"' onOutgoing error: "_q + plugin.error);
+			} else if (duk_get_boolean(ctx, -1)) {
+				blocked = true;
+			}
+			duk_pop(ctx);
+			continue;
+		} else if (plugin.kind == Kind::Native) {
+			continue;
+		}
+		if (!plugin.module
+			|| !PyObject_HasAttrString(plugin.module, "on_outgoing")) {
+			continue;
+		}
+		const auto result = PyObject_CallMethod(
+			plugin.module,
+			"on_outgoing",
+			"sK",
+			utf8.constData(),
+			static_cast<unsigned long long>(peerId));
+		if (!result) {
+			plugin.error = FetchPythonError();
+			WriteLog(u"Plugin '"_q + plugin.file
+				+ u"' on_outgoing error: "_q + plugin.error);
+		} else {
+			if (PyObject_IsTrue(result) == 1) {
+				blocked = true;
+			}
+			Py_DECREF(result);
+		}
+	}
+	return blocked;
+}
+
+void InvokeSettingsItemImpl(const QString &file) {
+	auto index = -1;
+	for (auto i = 0, count = int(_plugins.size()); i != count; ++i) {
+		if (_plugins[i].file == file) {
+			index = i;
+			break;
+		}
+	}
+	if (index < 0) {
+		return;
+	}
+	auto &plugin = _plugins[index];
+	_currentFile = plugin.file;
+	if (plugin.kind == Kind::Js) {
+		auto ctx = plugin.js;
+		if (!ctx || !duk_get_global_string(ctx, "onSettingsItem")) {
+			if (ctx) {
+				duk_pop(ctx);
+			}
+			return;
+		}
+		if (duk_pcall(ctx, 0) != 0) {
+			plugin.error = QString::fromUtf8(duk_safe_to_string(ctx, -1));
+			WriteLog(u"Plugin '"_q + plugin.file
+				+ u"' onSettingsItem error: "_q + plugin.error);
+		}
+		duk_pop(ctx);
+		return;
+	}
+	if (!plugin.module
+		|| !PyObject_HasAttrString(plugin.module, "on_settings_item")) {
+		return;
+	}
+	const auto result = PyObject_CallMethod(
+		plugin.module,
+		"on_settings_item",
+		"");
+	if (!result) {
+		plugin.error = FetchPythonError();
+		WriteLog(u"Plugin '"_q + plugin.file
+			+ u"' on_settings_item error: "_q + plugin.error);
+	} else {
+		Py_DECREF(result);
+	}
+}
+
+std::vector<std::pair<QString, QString>> SettingsItemsImpl() {
+	auto result = std::vector<std::pair<QString, QString>>();
+	result.reserve(_uiItems.size());
+	for (const auto &item : _uiItems) {
+		result.push_back({ item.file, item.title });
+	}
+	return result;
+}
+
+PyObject *TdUiAddItem(PyObject *, PyObject *args) {
+	const char *title = nullptr;
+	if (!PyArg_ParseTuple(args, "s", &title)) {
+		return nullptr;
+	}
+	AddUiItem(QString::fromUtf8(title));
+	Py_RETURN_NONE;
+}
+
+PyObject *TdUiBanner(PyObject *, PyObject *args) {
+	int preset = 0;
+	if (!PyArg_ParseTuple(args, "i", &preset)) {
+		return nullptr;
+	}
+	SetIntFlagImpl(u"custom_banner_preset"_q, preset);
+	Py_RETURN_NONE;
+}
+
+PyMethodDef TdesktopUiMethods[] = {
+	{ "add_settings_item", TdUiAddItem, METH_VARARGS,
+		"Add a row to Settings > Plugins: ui.add_settings_item(title)." },
+	{ "set_banner_preset", TdUiBanner, METH_VARARGS,
+		"Set the profile banner gradient preset: ui.set_banner_preset(0..6)." },
+	{ nullptr, nullptr, 0, nullptr },
+};
 
 PyObject *TdLog(PyObject *, PyObject *args) {
 	const char *text = nullptr;
@@ -1098,6 +1324,12 @@ bool SetupModule() {
 		_tdesktopModule,
 		"data_dir",
 		dataFolder.constData());
+	if (const auto ui = PyModule_New("tdesktop.ui")) {
+		PyModule_AddFunctions(ui, TdesktopUiMethods);
+		if (PyModule_AddObject(_tdesktopModule, "ui", ui) != 0) {
+			Py_DECREF(ui);
+		}
+	}
 	return true;
 }
 
@@ -1126,6 +1358,18 @@ bool SetupPath() {
 #endif // TDESKTOP_PYTHON_PLUGINS
 
 } // namespace
+
+bool InterceptOutgoing(const QString &text, quint64 peerId) {
+	return InterceptOutgoingImpl(text, peerId);
+}
+
+std::vector<std::pair<QString, QString>> SettingsItems() {
+	return SettingsItemsImpl();
+}
+
+void InvokeSettingsItem(const QString &file) {
+	InvokeSettingsItemImpl(file);
+}
 
 bool GlobalEnabled() {
 	return GlobalEnabledImpl();

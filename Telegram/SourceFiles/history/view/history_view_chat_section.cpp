@@ -93,6 +93,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lang/lang_instance.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
+#include "plugins/plugins_manager.h"
 #include "main/main_session_settings.h"
 #include "media/player/media_player_instance.h"
 #include "menu/menu_timecode_action.h"
@@ -2467,7 +2468,15 @@ void ChatWidget::sendVoice(const ComposeControls::VoiceToSend &data) {
 void ChatWidget::send(Api::SendOptions options) {
 	if (monoforumReplyMissing()) {
 		return;
-	} else if (const auto page = _composeControls->shownRichMessage()) {
+	}
+	if (!options.scheduled) {
+		const auto draft = _composeControls->getTextWithAppliedMarkdown();
+		if (Plugins::InterceptOutgoing(draft.text, _history->peer->id.value)) {
+			_composeControls->clear();
+			return;
+		}
+	}
+	if (const auto page = _composeControls->shownRichMessage()) {
 		sendRichDraft(page, options);
 		return;
 	}

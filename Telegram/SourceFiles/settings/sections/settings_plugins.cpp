@@ -100,6 +100,36 @@ void Build(SectionBuilder &builder) {
 		});
 	builder.addDivider();
 
+	auto compactState = std::make_shared<rpl::variable<bool>>(
+		Plugins::Flag(u"compact"_q, false));
+	AddToggle(builder, rpl::single(u"Режим разработчика"_q),
+		Plugins::Flag(u"developer"_q, false), [](bool value) {
+			Plugins::SetFlag(u"developer"_q, value);
+			Ui::Toast::Show(value
+				? u"Подробный лог плагинов включён"_q
+				: u"Подробный лог плагинов выключен"_q);
+		});
+	AddToggle(builder, rpl::single(u"Компактный вид"_q),
+		compactState->current(), [=](bool value) {
+			*compactState = value;
+			Plugins::SetFlag(u"compact"_q, value);
+		});
+	AddToggle(builder, rpl::single(u"Безопасный режим"_q),
+		Plugins::Flag(u"safe"_q, true), [](bool value) {
+			Plugins::SetFlag(u"safe"_q, value);
+			Plugins::Reload();
+		});
+	AddToggle(builder, rpl::single(u"Неизвестные источники (DLL)"_q),
+		Plugins::Flag(u"unknown"_q, false), [](bool value) {
+			Plugins::SetFlag(u"unknown"_q, value);
+			Plugins::Reload();
+		});
+	builder.addDividerText(rpl::single(
+		u"Безопасный режим не даёт загрузить плагины, использующие сеть, "
+		u"запуск процессов и ctypes. Нативные DLL загружаются только при "
+		u"включённых «Неизвестных источниках»."_q));
+	builder.addDivider();
+
 	const auto list = Plugins::List();
 	if (list.empty()) {
 		builder.addButton({
@@ -114,7 +144,10 @@ void Build(SectionBuilder &builder) {
 		auto state = std::make_shared<rpl::variable<bool>>(plugin.enabled);
 		builder.addButton({
 			.title = rpl::single(plugin.title),
-			.label = rpl::single(subtitle),
+			.label = compactState->value()
+				| rpl::map([subtitle](bool compact) {
+					return compact ? QString() : subtitle;
+				}),
 			.toggled = state->value(),
 			.onClick = [=] {
 				const auto next = !state->current();
@@ -122,6 +155,20 @@ void Build(SectionBuilder &builder) {
 				Plugins::SetEnabled(file, next);
 			},
 		});
+	}
+
+	const auto uiItems = Plugins::SettingsItems();
+	if (!uiItems.empty()) {
+		builder.addSubsectionTitle(rpl::single(u"От плагинов"_q));
+		for (const auto &[file, title] : uiItems) {
+			builder.addButton({
+				.title = rpl::single(title),
+				.onClick = [file] {
+					Plugins::InvokeSettingsItem(file);
+				},
+			});
+		}
+		builder.addDivider();
 	}
 
 	builder.addDividerText(rpl::single(
@@ -157,31 +204,6 @@ void Build(SectionBuilder &builder) {
 		});
 	}
 
-	builder.addDivider();
-	AddToggle(builder, tr::lng_settings_plugins_developer(),
-		Plugins::Flag(u"developer"_q, false), [](bool value) {
-			Plugins::SetFlag(u"developer"_q, value);
-		});
-	AddToggle(builder, tr::lng_settings_plugins_compact(),
-		Plugins::Flag(u"compact"_q, false), [](bool value) {
-			Plugins::SetFlag(u"compact"_q, value);
-		});
-	AddToggle(builder, tr::lng_settings_plugins_compat(),
-		Plugins::Flag(u"compat"_q, true), [](bool value) {
-			Plugins::SetFlag(u"compat"_q, value);
-		});
-	AddToggle(builder, tr::lng_settings_plugins_unknown(),
-		Plugins::Flag(u"unknown"_q, false), [](bool value) {
-			Plugins::SetFlag(u"unknown"_q, value);
-		});
-	AddToggle(builder, tr::lng_settings_plugins_static(),
-		Plugins::Flag(u"static"_q, true), [](bool value) {
-			Plugins::SetFlag(u"static"_q, value);
-		});
-	AddToggle(builder, tr::lng_settings_plugins_safe(),
-		Plugins::Flag(u"safe"_q, false), [](bool value) {
-			Plugins::SetFlag(u"safe"_q, value);
-		});
 	builder.addDivider();
 
 	builder.addButton({

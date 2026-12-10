@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QString>
 
 #include <vector>
+#include <utility>
 
 class HistoryItem;
 
@@ -51,5 +52,9 @@ void SetScreenshotProtection(bool enabled);
 
 [[nodiscard]] bool SendMessageSync(quint64 peerId, const QString &text);
 void NotifyMessage(HistoryItem *item);
+
+[[nodiscard]] bool InterceptOutgoing(const QString &text, quint64 peerId);
+[[nodiscard]] std::vector<std::pair<QString, QString>> SettingsItems();
+void InvokeSettingsItem(const QString &file);
 
 } // namespace Plugins

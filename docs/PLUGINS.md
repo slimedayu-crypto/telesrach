@@ -110,3 +110,25 @@ JS API: `tdesktop.log`, `.notify`, `.sendMessage(peerId, text)`, `.me()`,
 `.showHtml`, `.pluginDir`, `.dataDir`.
 Callbacks: `onLoad()`, `onMessage(msg)`, `onUnload()`.
 `msg` = `{ text, chat, peer_id, msg_id, from_id, date, out }`.
+
+## Перехват отправки
+
+Python: `def on_outgoing(text): return True` — сообщение не уйдёт в чат
+(удобно для команд вида `.spam`). JS: `function onOutgoing(text)`.
+
+## API интерфейса
+
+Python (`tdesktop.ui`):
+- `add_settings_item(title)` — строка в Настройки → Плагины; клик вызывает
+  `on_settings_item()`.
+- `set_banner_preset(n)` — градиент шапки профиля (0 — выключено, 1..6).
+- `show_html(title, html)` — окно с HTML/CSS.
+
+JS: `tdesktop.ui.addSettingsItem(title)`, `tdesktop.ui.setBannerPreset(n)`,
+`onSettingsItem()`.
+
+## Безопасность
+
+«Безопасный режим» не грузит плагины с сетью, процессами и ctypes.
+DLL грузятся только при включённых «Неизвестных источниках».
+`send_message` потокобезопасен, тяжёлые задачи можно делать в потоках.

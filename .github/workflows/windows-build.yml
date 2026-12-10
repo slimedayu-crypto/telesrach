@@ -140,6 +140,14 @@ jobs:
             if (Test-Path "$rel\$extra") { Copy-Item "$rel\$extra" artifact\ }
           }
           Copy-Item "$env:pythonLocation\python310.dll" artifact\
+          Copy-Item "$env:pythonLocation\Lib" artifact\Lib -Recurse
+          Copy-Item "$env:pythonLocation\DLLs" artifact\DLLs -Recurse
+          foreach ($dll in 'python3.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') {
+            $source = Join-Path $env:pythonLocation $dll
+            if (Test-Path $source) { Copy-Item $source artifact\ }
+          }
+          @('.', 'Lib', 'DLLs', 'Lib\site-packages') |
+            Set-Content artifact\python310._pth -Encoding ascii
           New-Item -ItemType Directory -Force artifact\plugins | Out-Null
           $docs = "$env:TBUILD\tdesktop\docs"
           if (Test-Path "$docs\PLUGINS.md") { Copy-Item "$docs\PLUGINS.md" artifact\ }
