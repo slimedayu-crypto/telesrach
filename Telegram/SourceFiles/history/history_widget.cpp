@@ -100,6 +100,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/view/controls/history_view_compose_stash_hint.h"
 #include "history/view/controls/history_view_draft_options.h"
 #include "history/view/controls/history_view_forward_panel.h"
+#include "history/view/controls/history_view_plugin_chat_controls.h"
 #include "history/view/controls/history_view_rich_draft_preview.h"
 #include "history/view/controls/history_view_suggest_options.h"
 #include "history/view/controls/history_view_ttl_button.h"
@@ -342,6 +343,16 @@ HistoryWidget::HistoryWidget(
 	st::historyComposeField,
 	Ui::InputField::Mode::MultiLine,
 	tr::lng_message_ph())
+, _pluginChatControls(std::make_unique<HistoryView::PluginChatControls>(
+	this,
+	this,
+	[=] { updateFieldSize(); },
+	[=] { return Plugins::ChatContext{ .peerId = _history->peer->id.value }; },
+	[=](const QString &text) {
+		_field->textCursor().insertText(text);
+		_field->ensureCursorVisible();
+		_field->setFocus();
+	}))
 , _richDraftPreview(std::make_unique<HistoryView::Controls::RichDraftPreview>(
 	this,
 	&session(),
@@ -3779,6 +3790,7 @@ void HistoryWidget::setHistory(History *history) {
 	if (_history == history) {
 		return;
 	}
+	_pluginChatControls->closePanel();
 	_pullToNext->setHistory(history);
 
 	const auto was = _attachBotsMenu && _history && _history->peer->isUser();
@@ -4671,6 +4683,12 @@ void HistoryWidget::updateControlsVisibility() {
 		_kbScroll->hide();
 		hidePreview();
 		hideField();
+	}
+	const auto pluginWidth = _pluginChatControls->width(width());
+	_pluginChatControls->setAvailable(
+		_history && !_field->isHidden() && !_fieldDisabled && !_editMsgId);
+	if (pluginWidth != _pluginChatControls->width(width())) {
+		updateFieldSize();
 	}
 	//checkTabbedSelectorToggleTooltip();
 	if (fieldVisibilityChanged) {
@@ -7740,6 +7758,8 @@ void HistoryWidget::moveFieldControls() {
 		_sendAs->moveToLeft(left, buttonsBottom);
 		left += _sendAs->width();
 	}
+	_pluginChatControls->moveTo(left, buttonsBottom, width());
+	left += _pluginChatControls->width(width());
 	const auto fieldTop = bottom - fieldHeight() - st::historySendPadding;
 	_field->moveToLeft(left, fieldTop);
 	_richDraftPreview->moveToLeft(left, fieldTop);
@@ -7820,6 +7840,7 @@ void HistoryWidget::updateFieldSize() {
 		- st::historySendRight
 		- _send->width()
 		- _tabbedSelectorToggle->width();
+	fieldWidth -= _pluginChatControls->width(width());
 	if (_botMenu) {
 		fieldWidth -= st::historyBotMenuSkip + _botMenu->width();
 	}
@@ -7851,6 +7872,7 @@ void HistoryWidget::updateFieldSize() {
 	if (_fieldDisabled) {
 		_fieldDisabled->resize(width(), st::historySendSize.height());
 	}
+	fieldWidth = std::max(fieldWidth, 0);
 	if (_field->width() != fieldWidth) {
 		_field->resize(fieldWidth, _field->height());
 	}

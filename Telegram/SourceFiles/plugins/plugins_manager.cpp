@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "plugins/plugins_sdk.h"
 
 #ifdef TDESKTOP_PYTHON_PLUGINS
+#define PY_SSIZE_T_CLEAN
 #include <Python.h>
 #endif // TDESKTOP_PYTHON_PLUGINS
 
@@ -22,6 +23,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_user.h"
 #include "history/history.h"
 #include "history/history_item.h"
+#include "lang/lang_instance.h"
 #include "main/main_account.h"
 #include "main/main_domain.h"
 #include "main/main_session.h"
@@ -39,6 +41,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QLibrary>
 #include <QtCore/QMap>
 #include <QtCore/QRegularExpression>
+#include <QtCore/QScopedValueRollback>
 #include <QtCore/QThread>
 #include <QtCore/QTimer>
 #include <QtGui/QGuiApplication>
@@ -62,7 +65,7 @@ namespace Plugins {
 namespace {
 
 #ifdef TDESKTOP_PYTHON_PLUGINS
-constexpr auto kVersion = "1.0";
+constexpr auto kVersion = "1.1";
 #endif // TDESKTOP_PYTHON_PLUGINS
 
 enum class Kind {
@@ -87,6 +90,7 @@ struct Plugin {
 #ifdef TDESKTOP_PYTHON_PLUGINS
 	QString moduleName;
 	PyObject *module = nullptr;
+	std::vector<ChatButton> chatButtons;
 #endif
 	duk_context *js = nullptr;
 	QLibrary *library = nullptr;
@@ -107,10 +111,12 @@ struct MessageEvent {
 std::vector<Plugin> _plugins;
 bool _started = false;
 QString _initError;
+rpl::event_stream<> _chatButtonsChanged;
 
 #ifdef TDESKTOP_PYTHON_PLUGINS
 PyObject *_tdesktopModule = nullptr;
 int _moduleCounter = 0;
+Plugin *_loadingPythonPlugin = nullptr;
 QString _currentFile;
 struct UiItem final {
 	QString file;
@@ -129,6 +135,10 @@ void ShowHtmlDialog(const QString &title, const QString &html);
 #ifdef TDESKTOP_PYTHON_PLUGINS
 void DeactivateCompat(PyObject *module);
 #endif // TDESKTOP_PYTHON_PLUGINS
+
+QString NormalizeLanguage(QString language) {
+	return language.trimmed().toLower().replace(u'_', u'-');
+}
 
 QString StatePath() {
 	return Folder() + "/plugins.json";
@@ -749,6 +759,8 @@ bool LoadPythonPlugin(Plugin &plugin) {
 	if (plugin.loaded || plugin.module) {
 		return plugin.loaded;
 	}
+	const auto loading = QScopedValueRollback(_loadingPythonPlugin, &plugin);
+	plugin.chatButtons.clear();
 	const auto path = Folder() + "/" + plugin.file;
 	auto file = QFile(path);
 	if (!file.open(QIODevice::ReadOnly)) {
@@ -1188,7 +1200,162 @@ PyObject *TdUiBanner(PyObject *, PyObject *args) {
 	Py_RETURN_NONE;
 }
 
+bool ReadChatString(PyObject *object, QString &result) {
+	if (!object || !PyUnicode_Check(object)) {
+		PyErr_SetString(PyExc_TypeError, "Expected a string.");
+		return false;
+	}
+	auto size = Py_ssize_t(0);
+	const auto utf8 = PyUnicode_AsUTF8AndSize(object, &size);
+	if (!utf8) {
+		return false;
+	}
+	result = QString::fromUtf8(utf8, size);
+	return true;
+}
+
+bool ReadChatLabel(PyObject *object, ChatLabel &result) {
+	if (!object || !PyDict_Check(object)) {
+		auto label = QString();
+		if (!ReadChatString(object, label)) {
+			return false;
+		}
+		result.insert(u"en"_q, label);
+		return true;
+	}
+	auto position = Py_ssize_t(0);
+	auto key = static_cast<PyObject*>(nullptr);
+	auto value = static_cast<PyObject*>(nullptr);
+	while (PyDict_Next(object, &position, &key, &value)) {
+		auto code = QString();
+		auto label = QString();
+		if (!ReadChatString(key, code) || !ReadChatString(value, label)) {
+			return false;
+		}
+		result.insert(NormalizeLanguage(std::move(code)), label);
+	}
+	return true;
+}
+
+PyObject *TdUiAddChatButton(PyObject *, PyObject *args) {
+	auto id = static_cast<PyObject*>(nullptr);
+	auto label = static_cast<PyObject*>(nullptr);
+	if (!PyArg_ParseTuple(args, "UO:add_chat_button", &id, &label)) {
+		return nullptr;
+	}
+	if (QThread::currentThread() != QCoreApplication::instance()->thread()
+		|| !_loadingPythonPlugin) {
+		PyErr_SetString(PyExc_RuntimeError, "Register buttons during plugin load.");
+		return nullptr;
+	}
+	auto button = ChatButton{ .owner = _loadingPythonPlugin->moduleName };
+	if (!ReadChatString(id, button.id) || !ReadChatLabel(label, button.label)) {
+		return nullptr;
+	}
+	if (button.id.isEmpty() || button.label.isEmpty()) {
+		PyErr_SetString(PyExc_ValueError, "A button needs an id and a label.");
+		return nullptr;
+	}
+	auto &buttons = _loadingPythonPlugin->chatButtons;
+	const auto existing = std::find_if(
+		buttons.begin(),
+		buttons.end(),
+		[&](const ChatButton &item) { return item.id == button.id; });
+	if (existing == buttons.end()) {
+		buttons.push_back(std::move(button));
+	} else {
+		*existing = std::move(button);
+	}
+	Py_RETURN_NONE;
+}
+
+PyObject *TdLanguage(PyObject *, PyObject *) {
+	if (QThread::currentThread() != QCoreApplication::instance()->thread()) {
+		PyErr_SetString(PyExc_RuntimeError, "Read the language on the UI thread.");
+		return nullptr;
+	}
+	const auto &pack = Lang::GetInstance();
+	const auto code = NormalizeLanguage(pack.isCustom() ? pack.baseId() : pack.id());
+	const auto utf8 = (code.isEmpty() ? u"en"_q : code).toUtf8();
+	return PyUnicode_FromStringAndSize(utf8.constData(), utf8.size());
+}
+
+bool ReadChatPanel(PyObject *object, ChatPanel &panel) {
+	if (!PyDict_Check(object)) {
+		PyErr_SetString(PyExc_TypeError, "A panel must be a dict.");
+		return false;
+	}
+	if (!ReadChatLabel(PyDict_GetItemString(object, "title"), panel.title)) {
+		return false;
+	}
+	if (const auto search = PyDict_GetItemString(object, "search")) {
+		if (!ReadChatLabel(search, panel.search)) {
+			return false;
+		}
+	}
+	const auto controls = PyDict_GetItemString(object, "controls");
+	if (!controls || !PyList_Check(controls)) {
+		PyErr_SetString(PyExc_TypeError, "Panel controls must be a list.");
+		return false;
+	}
+	for (auto index = Py_ssize_t(0), count = PyList_GET_SIZE(controls);
+			index != count;
+			++index) {
+		const auto item = PyList_GET_ITEM(controls, index);
+		if (!PyDict_Check(item)) {
+			PyErr_SetString(PyExc_TypeError, "A panel control must be a dict.");
+			return false;
+		}
+		auto control = ChatControl();
+		auto type = QString();
+		if (!ReadChatString(PyDict_GetItemString(item, "type"), type)
+			|| !ReadChatLabel(PyDict_GetItemString(item, "label"), control.label)) {
+			return false;
+		}
+		if (type == u"button"_q) {
+			control.type = ChatControlType::Button;
+		} else if (type == u"input"_q) {
+			control.type = ChatControlType::Input;
+		} else if (type != u"text"_q) {
+			PyErr_SetString(PyExc_ValueError, "Unknown panel control type.");
+			return false;
+		}
+		if (control.type != ChatControlType::Text
+			&& !ReadChatString(PyDict_GetItemString(item, "action"), control.action)) {
+			return false;
+		}
+		if (const auto value = PyDict_GetItemString(item, "value")) {
+			if (!ReadChatString(value, control.value)) {
+				return false;
+			}
+		}
+		panel.controls.push_back(std::move(control));
+	}
+	return true;
+}
+
+bool ReadChatResult(PyObject *object, ChatResult &result) {
+	if (object == Py_None) {
+		return true;
+	}
+	if (!PyDict_Check(object)) {
+		PyErr_SetString(PyExc_TypeError, "A chat action must return None or a dict.");
+		return false;
+	}
+	if (const auto draft = PyDict_GetItemString(object, "draft")) {
+		if (!ReadChatString(draft, result.draft)) {
+			return false;
+		}
+	}
+	if (const auto panel = PyDict_GetItemString(object, "panel")) {
+		return ReadChatPanel(panel, result.panel.emplace());
+	}
+	return true;
+}
+
 PyMethodDef TdesktopUiMethods[] = {
+	{ "add_chat_button", TdUiAddChatButton, METH_VARARGS,
+		"Register a chat button during plugin load." },
 	{ "add_settings_item", TdUiAddItem, METH_VARARGS,
 		"Add a row to Settings > Plugins: ui.add_settings_item(title)." },
 	{ "set_banner_preset", TdUiBanner, METH_VARARGS,
@@ -1301,6 +1468,7 @@ PyObject *TdShowHtml(PyObject *, PyObject *args) {
 }
 
 PyMethodDef TdesktopMethods[] = {
+	{ "language", TdLanguage, METH_NOARGS, "Return the client language code." },
 	{ "log", TdLog, METH_VARARGS, "Write a line to plugins.log." },
 	{ "notify", TdNotify, METH_VARARGS, "Show an in-app toast notification." },
 	{ "show_html", TdShowHtml, METH_VARARGS,
@@ -1387,6 +1555,105 @@ std::vector<std::pair<QString, QString>> SettingsItems() {
 
 void InvokeSettingsItem(const QString &file) {
 	InvokeSettingsItemImpl(file);
+}
+
+std::vector<ChatButton> ChatButtons() {
+	auto result = std::vector<ChatButton>();
+#ifdef TDESKTOP_PYTHON_PLUGINS
+	for (const auto &plugin : _plugins) {
+		if (plugin.loaded) {
+			result.insert(
+				result.end(), plugin.chatButtons.begin(), plugin.chatButtons.end());
+		}
+	}
+#endif // TDESKTOP_PYTHON_PLUGINS
+	return result;
+}
+
+rpl::producer<> ChatButtonsChanged() {
+	return _chatButtonsChanged.events();
+}
+
+QString ChatText(const ChatLabel &label) {
+	const auto &pack = Lang::GetInstance();
+	const auto localized = [&](QString code) {
+		code = NormalizeLanguage(std::move(code));
+		while (!code.isEmpty()) {
+			if (const auto value = label.value(code); !value.isEmpty()) {
+				return value;
+			}
+			const auto separator = code.lastIndexOf(u'-');
+			if (separator < 0) {
+				break;
+			}
+			code.truncate(separator);
+		}
+		return QString();
+	};
+	if (const auto current = localized(pack.id()); !current.isEmpty()) {
+		return current;
+	}
+	if (const auto base = localized(pack.baseId()); !base.isEmpty()) {
+		return base;
+	}
+	if (const auto english = label.value(u"en"_q); !english.isEmpty()) {
+		return english;
+	}
+	for (const auto &text : label) {
+		if (!text.isEmpty()) {
+			return text;
+		}
+	}
+	return {};
+}
+
+ChatResult InvokeChatAction(
+	const QString &owner,
+	const QString &action,
+	const QString &value,
+	ChatContext context) {
+#ifdef TDESKTOP_PYTHON_PLUGINS
+	const auto plugin = std::find_if(
+		_plugins.begin(),
+		_plugins.end(),
+		[&](const Plugin &entry) {
+			return entry.loaded && entry.module && entry.moduleName == owner;
+		});
+	if (plugin != _plugins.end()) {
+		const auto actionUtf8 = action.toUtf8();
+		const auto valueUtf8 = value.toUtf8();
+		const auto instance = !PyObject_HasAttrString(
+			plugin->module,
+			"on_chat_action")
+			? PyObject_GetAttrString(plugin->module, "_tdesktop_instance")
+			: nullptr;
+		PyErr_Clear();
+		const auto result = PyObject_CallMethod(
+			instance ? instance : plugin->module,
+			"on_chat_action",
+			"s#s#{s:K,s:L}",
+			actionUtf8.constData(),
+			Py_ssize_t(actionUtf8.size()),
+			valueUtf8.constData(),
+			Py_ssize_t(valueUtf8.size()),
+			"peer_id",
+			static_cast<unsigned long long>(context.peerId),
+			"topic_id",
+			static_cast<long long>(context.topicId));
+		Py_XDECREF(instance);
+		auto parsed = ChatResult();
+		const auto success = result && ReadChatResult(result, parsed);
+		Py_XDECREF(result);
+		if (success) {
+			return parsed;
+		}
+		plugin->error = FetchPythonError();
+		WriteLog(u"Plugin '"_q + plugin->file
+			+ u"' on_chat_action error: "_q + plugin->error);
+		Ui::Toast::Show(plugin->error);
+	}
+#endif // TDESKTOP_PYTHON_PLUGINS
+	return {};
 }
 
 bool GlobalEnabled() {
@@ -1552,6 +1819,7 @@ void Start() {
 		return;
 	}
 	Refresh();
+	_chatButtonsChanged.fire({});
 	WriteLog(u"Python plugin system started."_q);
 #endif // TDESKTOP_PYTHON_PLUGINS
 }
@@ -1567,6 +1835,7 @@ void Stop() {
 		UnloadPlugin(plugin);
 	}
 	_plugins.clear();
+	_chatButtonsChanged.fire({});
 	if (_tdesktopModule) {
 		if (const auto modules = PyImport_GetModuleDict()) {
 			PyDict_DelItemString(modules, "tdesktop");
@@ -1587,6 +1856,7 @@ void Reload() {
 	}
 #endif // TDESKTOP_PYTHON_PLUGINS
 	Refresh();
+	_chatButtonsChanged.fire({});
 }
 
 void SetEnabled(const QString &file, bool enabled) {
@@ -1618,6 +1888,7 @@ void SetEnabled(const QString &file, bool enabled) {
 		UnloadPlugin(*i);
 		i->error.clear();
 	}
+	_chatButtonsChanged.fire({});
 #endif // TDESKTOP_PYTHON_PLUGINS
 }
 

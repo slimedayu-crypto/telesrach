@@ -7,15 +7,63 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include <QtCore/QMap>
 #include <QtCore/QString>
 #include <QtCore/QStringList>
 
+#include <optional>
 #include <vector>
 #include <utility>
 
 class HistoryItem;
 
 namespace Plugins {
+
+using ChatLabel = QMap<QString, QString>;
+
+struct ChatButton {
+	QString owner;
+	QString id;
+	ChatLabel label;
+};
+
+enum class ChatControlType {
+	Text,
+	Button,
+	Input,
+};
+
+struct ChatControl {
+	ChatControlType type = ChatControlType::Text;
+	ChatLabel label;
+	QString action;
+	QString value;
+};
+
+struct ChatPanel {
+	ChatLabel title;
+	ChatLabel search;
+	std::vector<ChatControl> controls;
+};
+
+struct ChatContext {
+	quint64 peerId = 0;
+	qint64 topicId = 0;
+};
+
+struct ChatResult {
+	std::optional<ChatPanel> panel;
+	QString draft;
+};
+
+[[nodiscard]] std::vector<ChatButton> ChatButtons();
+[[nodiscard]] rpl::producer<> ChatButtonsChanged();
+[[nodiscard]] QString ChatText(const ChatLabel &label);
+[[nodiscard]] ChatResult InvokeChatAction(
+	const QString &owner,
+	const QString &action,
+	const QString &value,
+	ChatContext context);
 
 struct PluginInfo {
 	QString file;
