@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 using "ui/basic.style";
 using "ui/widgets/widgets.style";
+using "ui/menu_icons.style";
 using "info/info.style";
 using "boxes/boxes.style";
 
@@ -784,3 +785,20 @@ logoutIconClearCache: icon {{ "logout/clear_cache-24x24", menuIconColor }};
 logoutIconContactSupport: icon {{ "logout/contact_support-24x24", menuIconColor }};
 
 settingsToastStarIcon: icon {{ "toast/star", toastFg }};
+
+pluginsBannerToggle: Toggle(defaultToggle) {
+	toggledBg: windowBgActive;
+	toggledFg: activeButtonFg;
+}
+pluginCardButton: IconButton {
+	width: 40px;
+	height: 40px;
+	icon: menuIconSettings;
+	iconOver: menuIconSettings;
+	iconPosition: point(8px, 8px);
+	rippleAreaPosition: point(0px, 0px);
+	rippleAreaSize: 40px;
+	ripple: RippleAnimation(defaultRippleAnimation) {
+		color: windowBgRipple;
+	}
+}

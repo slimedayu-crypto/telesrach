@@ -44,6 +44,13 @@ code you trust.
 The example in `docs/plugins/hello.py` replies `pong` to messages containing
 `!ping`.
 
+## Карточки плагинов
+
+Настройки → Плагины показывают для каждого файла карточку. Название, версия,
+автор и описание берутся из `__name__`, `__version__`, `__author__`,
+`__description__`; метки библиотек — из `__requirements__ = ["pyfiglet"]`
+(в одну строку или списком в квадратных скобках).
+
 ## Plugin API
 
 A plugin is a normal Python module. The following callbacks are optional:

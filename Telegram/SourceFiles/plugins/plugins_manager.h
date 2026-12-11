@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #pragma once
 
 #include <QtCore/QString>
+#include <QtCore/QStringList>
 
 #include <vector>
 #include <utility>
@@ -24,6 +25,7 @@ struct PluginInfo {
 	QString author;
 	QString description;
 	QString sdk;
+	QStringList requirements;
 	bool enabled = false;
 	bool loaded = false;
 	QString error;
@@ -38,6 +40,7 @@ void Start();
 void Stop();
 void Reload();
 void SetEnabled(const QString &file, bool enabled);
+[[nodiscard]] bool Remove(const QString &file);
 
 [[nodiscard]] bool GlobalEnabled();
 void SetGlobalEnabled(bool enabled);

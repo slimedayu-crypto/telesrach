@@ -2092,6 +2092,8 @@ PRIVATE
     settings/sections/settings_main.h
     settings/sections/settings_plugins.cpp
     settings/sections/settings_plugins.h
+    settings/sections/settings_plugins_list.cpp
+    settings/sections/settings_plugins_list.h
     settings/settings_recent_searches.cpp
     settings/settings_recent_searches.h
     settings/settings_search.cpp

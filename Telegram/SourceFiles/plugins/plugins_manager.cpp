@@ -79,6 +79,7 @@ struct Plugin {
 	QString author;
 	QString description;
 	QString sdk;
+	QStringList requirements;
 	bool enabled = false;
 	bool loaded = false;
 	QString error;
@@ -248,6 +249,22 @@ QString ReadMeta(const QString &source, const QString &name) {
 	return match.hasMatch() ? match.captured(1).trimmed() : QString();
 }
 
+QStringList ReadRequirements(const QString &source) {
+	const auto list = QRegularExpression(
+		"^__requirements__\\s*=\\s*\\[([^\\]]*)\\]",
+		QRegularExpression::MultilineOption).match(source);
+	if (!list.hasMatch()) {
+		return {};
+	}
+	const auto item = QRegularExpression("[\"']([^\"']+)[\"']");
+	auto result = QStringList();
+	auto i = item.globalMatch(list.captured(1));
+	while (i.hasNext()) {
+		result.push_back(i.next().captured(1));
+	}
+	return result;
+}
+
 void FillMeta(Plugin &plugin) {
 	auto file = QFile(Folder() + "/" + plugin.file);
 	if (!file.open(QIODevice::ReadOnly)) {
@@ -263,6 +280,7 @@ void FillMeta(Plugin &plugin) {
 	plugin.author = ReadMeta(source, u"author"_q);
 	plugin.description = ReadMeta(source, u"description"_q);
 	plugin.sdk = ReadMeta(source, u"sdk_version"_q);
+	plugin.requirements = ReadRequirements(source);
 	if (plugin.id.isEmpty()) {
 		plugin.id = QFileInfo(plugin.file).completeBaseName();
 	}
@@ -1455,6 +1473,7 @@ std::vector<PluginInfo> List() {
 			.author = plugin.author,
 			.description = plugin.description,
 			.sdk = plugin.sdk,
+			.requirements = plugin.requirements,
 			.enabled = plugin.enabled,
 			.loaded = plugin.loaded,
 			.error = plugin.error,
@@ -1600,6 +1619,34 @@ void SetEnabled(const QString &file, bool enabled) {
 		i->error.clear();
 	}
 #endif // TDESKTOP_PYTHON_PLUGINS
+}
+
+bool Remove(const QString &file) {
+	const auto i = std::find_if(
+		_plugins.begin(),
+		_plugins.end(),
+		[&](const Plugin &plugin) { return (plugin.file == file); });
+	if (i == _plugins.end()) {
+		return false;
+	}
+	SetEnabled(file, false);
+	const auto path = Folder() + "/" + i->file;
+	if (!QFile::moveToTrash(path) && !QFile::remove(path)) {
+		return false;
+	}
+	auto states = ReadStates();
+	states.remove(file);
+	WriteStates(states);
+#ifdef TDESKTOP_PYTHON_PLUGINS
+	_uiItems.erase(
+		std::remove_if(
+			_uiItems.begin(),
+			_uiItems.end(),
+			[&](const UiItem &item) { return (item.file == file); }),
+		_uiItems.end());
+#endif // TDESKTOP_PYTHON_PLUGINS
+	_plugins.erase(i);
+	return true;
 }
 
 #ifdef TDESKTOP_PYTHON_PLUGINS

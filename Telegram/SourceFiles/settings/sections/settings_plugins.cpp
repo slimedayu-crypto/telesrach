@@ -11,10 +11,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lang/lang_keys.h"
 #include "plugins/plugins_manager.h"
 #include "settings/sections/settings_main.h"
+#include "settings/sections/settings_plugins_list.h"
 #include "settings/settings_builder.h"
 #include "settings/settings_common_session.h"
 #include "ui/toast/toast.h"
 #include "ui/ui_utility.h"
+#include "ui/widgets/buttons.h"
 #include "ui/vertical_list.h"
 #include "ui/wrap/vertical_layout.h"
 
@@ -28,24 +30,6 @@ namespace {
 
 using namespace Builder;
 
-[[nodiscard]] QString Subtitle(const Plugins::PluginInfo &plugin) {
-	auto result = QString();
-	if (!plugin.version.isEmpty()) {
-		result = u"v"_q + plugin.version;
-	}
-	if (!plugin.author.isEmpty()) {
-		result = result.isEmpty()
-			? plugin.author
-			: (result + u" - "_q + plugin.author);
-	}
-	if (result.isEmpty()) {
-		result = plugin.file;
-	}
-	if (!plugin.error.isEmpty()) {
-		result += u" ("_q + plugin.error + u")"_q;
-	}
-	return result;
-}
 void AddToggle(
 		SectionBuilder &builder,
 		rpl::producer<QString> title,
@@ -74,19 +58,16 @@ void Build(SectionBuilder &builder) {
 		return;
 	}
 
+	const auto reloaded = std::make_shared<rpl::event_stream<>>();
+	builder.add([=](const WidgetContext &ctx) {
+		return SectionBuilder::WidgetToAdd{
+			.widget = CreatePluginsList(
+				ctx.container,
+				ctx.controller,
+				reloaded->events()),
+		};
+	});
 	builder.addDivider();
-
-	AddToggle(
-		builder,
-		tr::lng_settings_plugins_enable(),
-		Plugins::GlobalEnabled(),
-		[](bool enabled) {
-			Plugins::SetGlobalEnabled(enabled);
-			Plugins::Reload();
-			Ui::Toast::Show(enabled
-				? tr::lng_settings_plugins_enabled(tr::now)
-				: tr::lng_settings_plugins_disabled(tr::now));
-		});
 
 	AddToggle(
 		builder,
@@ -100,8 +81,6 @@ void Build(SectionBuilder &builder) {
 		});
 	builder.addDivider();
 
-	auto compactState = std::make_shared<rpl::variable<bool>>(
-		Plugins::Flag(u"compact"_q, false));
 	AddToggle(builder, rpl::single(u"Режим разработчика"_q),
 		Plugins::Flag(u"developer"_q, false), [](bool value) {
 			Plugins::SetFlag(u"developer"_q, value);
@@ -110,52 +89,27 @@ void Build(SectionBuilder &builder) {
 				: u"Подробный лог плагинов выключен"_q);
 		});
 	AddToggle(builder, rpl::single(u"Компактный вид"_q),
-		compactState->current(), [=](bool value) {
-			*compactState = value;
+		Plugins::Flag(u"compact"_q, false), [=](bool value) {
 			Plugins::SetFlag(u"compact"_q, value);
+			reloaded->fire({});
 		});
 	AddToggle(builder, rpl::single(u"Безопасный режим"_q),
-		Plugins::Flag(u"safe"_q, true), [](bool value) {
+		Plugins::Flag(u"safe"_q, true), [=](bool value) {
 			Plugins::SetFlag(u"safe"_q, value);
 			Plugins::Reload();
+			reloaded->fire({});
 		});
 	AddToggle(builder, rpl::single(u"Неизвестные источники (DLL)"_q),
-		Plugins::Flag(u"unknown"_q, false), [](bool value) {
+		Plugins::Flag(u"unknown"_q, false), [=](bool value) {
 			Plugins::SetFlag(u"unknown"_q, value);
 			Plugins::Reload();
+			reloaded->fire({});
 		});
 	builder.addDividerText(rpl::single(
 		u"Безопасный режим не даёт загрузить плагины, использующие сеть, "
 		u"запуск процессов и ctypes. Нативные DLL загружаются только при "
 		u"включённых «Неизвестных источниках»."_q));
 	builder.addDivider();
-
-	const auto list = Plugins::List();
-	if (list.empty()) {
-		builder.addButton({
-			.title = tr::lng_settings_plugins_empty(),
-			.st = &st::settingsButtonNoIcon,
-			.onClick = [] {},
-		});
-	}
-	for (const auto &plugin : list) {
-		const auto file = plugin.file;
-		const auto subtitle = Subtitle(plugin);
-		auto state = std::make_shared<rpl::variable<bool>>(plugin.enabled);
-		builder.addButton({
-			.title = rpl::single(plugin.title),
-			.label = compactState->value()
-				| rpl::map([subtitle](bool compact) {
-					return compact ? QString() : subtitle;
-				}),
-			.toggled = state->value(),
-			.onClick = [=] {
-				const auto next = !state->current();
-				*state = next;
-				Plugins::SetEnabled(file, next);
-			},
-		});
-	}
 
 	const auto uiItems = Plugins::SettingsItems();
 	if (!uiItems.empty()) {
@@ -214,8 +168,9 @@ void Build(SectionBuilder &builder) {
 	});
 	builder.addButton({
 		.title = tr::lng_settings_plugins_reload(),
-		.onClick = [] {
+		.onClick = [=] {
 			Plugins::Reload();
+			reloaded->fire({});
 			Ui::Toast::Show(tr::lng_settings_plugins_reloaded(tr::now));
 		},
 	});
@@ -245,6 +200,8 @@ public:
 		not_null<Window::SessionController*> controller);
 
 	[[nodiscard]] rpl::producer<QString> title() override;
+	[[nodiscard]] base::weak_qptr<Ui::RpWidget> createPinnedToBottom(
+		not_null<Ui::RpWidget*> parent) override;
 
 private:
 	void setupContent();
@@ -271,6 +228,26 @@ Plugins::Plugins(
 
 rpl::producer<QString> Plugins::title() {
 	return tr::lng_settings_plugins();
+}
+
+base::weak_qptr<Ui::RpWidget> Plugins::createPinnedToBottom(
+		not_null<Ui::RpWidget*> parent) {
+	const auto content = Ui::CreateChild<Ui::RpWidget>(parent.get());
+	const auto button = Ui::CreateChild<Ui::RoundButton>(
+		content,
+		rpl::single(u"Каталог плагинов"_q),
+		st::defaultActiveButton);
+	button->setFullRadius(true);
+	button->setClickedCallback([] {
+		File::OpenUrl(u"https://github.com/slimedayu-crypto/"
+			"telesrach-plugins/tree/main/plugins-sdk/plugins"_q);
+	});
+	parent->widthValue() | rpl::on_next([=](int width) {
+		const auto skip = st::boxRadius * 2;
+		content->resize(width, button->height() + 2 * skip);
+		button->moveToLeft((width - button->width()) / 2, skip, width);
+	}, content->lifetime());
+	return base::make_weak(not_null<Ui::RpWidget*>{ content });
 }
 
 void Plugins::setupContent() {
