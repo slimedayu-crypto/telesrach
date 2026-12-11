@@ -122,6 +122,8 @@ class StashHintManager;
 
 namespace HistoryView {
 
+class PluginChatControls;
+
 class FieldHeader;
 
 enum class ComposeControlsMode {
@@ -593,6 +595,7 @@ private:
 	ChatHelpers::RichPasteOfferThrottle _richPasteOfferThrottle;
 	std::shared_ptr<QMimeData> _pendingRichPaste;
 	const not_null<Ui::InputField*> _field;
+	const std::unique_ptr<PluginChatControls> _pluginChatControls;
 	std::unique_ptr<Controls::RichDraftPreview> _richDraftPreview;
 	base::unique_qptr<Ui::RpWidget> _fieldDisabled;
 	Ui::IconButton * const _botCommandStart = nullptr;

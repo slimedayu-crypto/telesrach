@@ -79,6 +79,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/view/controls/history_view_compose_stash_hint.h"
 #include "history/view/controls/history_view_draft_options.h"
 #include "history/view/controls/history_view_forward_panel.h"
+#include "history/view/controls/history_view_plugin_chat_controls.h"
 #include "history/view/controls/history_view_rich_draft_preview.h"
 #include "history/view/controls/history_view_suggest_options.h"
 #include "history/view/controls/history_view_ttl_button.h"
@@ -1254,6 +1255,22 @@ ComposeControls::ComposeControls(
 		_st.field,
 		Ui::InputField::Mode::MultiLine,
 		tr::lng_message_ph()))
+, _pluginChatControls((_regularWindow && _mode == Mode::Normal)
+	? std::make_unique<PluginChatControls>(
+		_wrap.get(),
+		_panelsParent,
+		[=] { updateControlsGeometry(_wrap->size()); },
+		[=] {
+			return Plugins::ChatContext{
+				.peerId = _history->peer->id.value,
+				.topicId = _topicRootId.bare,
+			};
+		},
+		[=](const QString &text) {
+			insertTextToField(text);
+			_field->setFocus();
+		})
+	: nullptr)
 , _richDraftPreview(std::make_unique<Controls::RichDraftPreview>(
 	_wrap.get(),
 	_session,
@@ -1514,6 +1531,12 @@ void ComposeControls::setHistory(SetHistoryArgs &&args) {
 		? std::move(args.minStarsCount)
 		: rpl::single(0);
 	const auto history = *args.history;
+	if (_pluginChatControls
+		&& (_history != history
+			|| _topicRootId != args.topicRootId
+			|| _monoforumPeerId != args.monoforumPeerId)) {
+		_pluginChatControls->closePanel();
+	}
 	if (_history == history) {
 		return;
 	}
@@ -4921,6 +4944,9 @@ void ComposeControls::updateWrappingVisibility() {
 		_writeRestricted->setVisible(!hidden && restricted);
 	}
 	_wrap->setVisible(!hidden && !restricted);
+	if (_pluginChatControls && (hidden || restricted)) {
+		_pluginChatControls->setAvailable(false);
+	}
 	updateControlsParents();
 	updateAiButtonVisibility();
 	updateSendAsFileVisibility();
@@ -5105,7 +5131,16 @@ void ComposeControls::updateControlsGeometry(QSize size) {
 		&& !_commentsShown->isHidden();
 	const auto giftToUser = _giftToUser
 		&& !_giftToUser->isHidden();
-	const auto fieldWidth = size.width()
+	if (_pluginChatControls) {
+		_pluginChatControls->setAvailable(
+			_history && !_field->isHidden() && !_wrap->isHidden()
+			&& !isEditingMessage());
+	}
+	const auto pluginWidth = _pluginChatControls
+		? _pluginChatControls->width(size.width())
+		: 0;
+	const auto fieldWidth = std::max(0, size.width()
+		- pluginWidth
 		- (commentsShown
 			? (_commentsShown->width() + _st.commentsSkip)
 			: 0)
@@ -5136,7 +5171,7 @@ void ComposeControls::updateControlsGeometry(QSize size) {
 		- ((_ttlInfo && _ttlInfo->isVisible()) ? _ttlInfo->width() : 0)
 		- (_starsReaction
 			? (_st.starsSkip + _starsReaction->width())
-			: 0);
+			: 0));
 	{
 		_field->resizeToWidth(fieldWidth);
 		if (_richDraftPreview) {
@@ -5178,6 +5213,10 @@ void ComposeControls::updateControlsGeometry(QSize size) {
 		left += _sendAs->width();
 	}
 	const auto fieldHeight = composeFieldHeight();
+	if (_pluginChatControls) {
+		_pluginChatControls->moveTo(left, buttonsTop, size.width());
+		left += pluginWidth;
+	}
 	const auto fieldTop = size.height() - _st.padding.bottom() - fieldHeight;
 	_field->moveToLeft(left, fieldTop);
 	if (_richDraftPreview) {

@@ -113,6 +113,7 @@ struct FileChosen;
 } // namespace ChatHelpers
 
 namespace HistoryView {
+class PluginChatControls;
 class StickerToast;
 class PaidReactionToast;
 class SelfForwardsTagger;
@@ -976,6 +977,7 @@ private:
 	std::shared_ptr<Ui::ChatStyle> _fieldChatStyle;
 	bool _cmdStartShown = false;
 	object_ptr<Ui::InputField> _field;
+	const std::unique_ptr<HistoryView::PluginChatControls> _pluginChatControls;
 	std::unique_ptr<HistoryView::Controls::RichDraftPreview> _richDraftPreview;
 	base::unique_qptr<Ui::RpWidget> _fieldDisabled;
 	std::unique_ptr<Ui::RpWidget> _sendRestriction;
